@@ -267,7 +267,8 @@ export async function consultarDistDFe({
 // =====================================================================
 
 
-const MAX_LOTES_POR_EXECUCAO = 5; // cada lote traz até 50 documentos
+const MAX_LOTES_POR_EXECUCAO = 10; // cada lote traz até 50 documentos
+const LIMITE_TEMPO_MS = 35000;    // para antes do limite de 60s da Vercel e grava o log
 
 function descompactar(base64) {
   return zlib.gunzipSync(Buffer.from(base64, 'base64')).toString('utf8');
@@ -368,39 +369,53 @@ export function interpretarDocumento({ nsu, schema, xml, cnpjCliente }) {
   return { tipo: 'ignorado', schema: s };
 }
 
-async function gravarDocumento(admin, clienteId, reg) {
-  // Não rebaixa um XML completo para resumo
-  if (reg.situacao_xml === 'resumo') {
-    const { data: existente } = await admin
-      .from('documentos_fiscais')
-      .select('id, situacao_xml')
-      .eq('cliente_id', clienteId)
-      .eq('chave_acesso', reg.chave_acesso)
-      .maybeSingle();
-    if (existente?.situacao_xml === 'completo') return 'mantido';
+async function gravarLote(admin, clienteId, docs, eventos, resumo) {
+  const agora = new Date().toISOString();
+  // Dedup dentro do lote (fica a versão mais completa)
+  const porChave = new Map();
+  for (const d of docs) {
+    const atual = porChave.get(d.chave_acesso);
+    if (!atual || d.situacao_xml === 'completo') porChave.set(d.chave_acesso, d);
   }
-  const { error } = await admin
-    .from('documentos_fiscais')
-    .upsert(
-      { ...reg, cliente_id: clienteId, status_captura: 'capturado', atualizado_em: new Date().toISOString() },
-      { onConflict: 'cliente_id,chave_acesso' },
-    );
-  if (error) throw new Error('Erro ao gravar documento: ' + error.message);
-  return 'gravado';
-}
-
-async function gravarEvento(admin, clienteId, reg) {
-  const { error } = await admin
-    .from('eventos_fiscais')
-    .upsert({ ...reg, cliente_id: clienteId }, { onConflict: 'cliente_id,chave_acesso,tipo_evento,sequencia' });
-  if (error) throw new Error('Erro ao gravar evento: ' + error.message);
-  // Cancelamento (110111): marca a nota como cancelada
-  if (reg.tipo_evento === '110111') {
-    await admin
+  let lista = [...porChave.values()];
+  if (lista.length) {
+    // Não rebaixa XML completo já gravado para resumo
+    const { data: completos, error: e1 } = await admin
       .from('documentos_fiscais')
-      .update({ situacao_nfe: '3', atualizado_em: new Date().toISOString() })
+      .select('chave_acesso')
       .eq('cliente_id', clienteId)
-      .eq('chave_acesso', reg.chave_acesso);
+      .eq('situacao_xml', 'completo')
+      .in('chave_acesso', lista.map((d) => d.chave_acesso));
+    if (e1) throw new Error('Erro ao consultar documentos: ' + e1.message);
+    const jaCompletos = new Set((completos || []).map((c) => c.chave_acesso));
+    const antes = lista.length;
+    lista = lista.filter((d) => !(d.situacao_xml === 'resumo' && jaCompletos.has(d.chave_acesso)));
+    resumo.mantidos += antes - lista.length;
+    if (lista.length) {
+      const { error } = await admin.from('documentos_fiscais').upsert(
+        lista.map((d) => ({ ...d, cliente_id: clienteId, status_captura: 'capturado', atualizado_em: agora })),
+        { onConflict: 'cliente_id,chave_acesso' },
+      );
+      if (error) throw new Error('Erro ao gravar documentos: ' + error.message);
+    }
+    resumo.documentos += lista.length;
+    resumo.completos += lista.filter((d) => d.situacao_xml === 'completo').length;
+    resumo.resumos += lista.filter((d) => d.situacao_xml === 'resumo').length;
+  }
+  if (eventos.length) {
+    const porId = new Map(eventos.map((e) => [`${e.chave_acesso}|${e.tipo_evento}|${e.sequencia}`, e]));
+    const { error } = await admin.from('eventos_fiscais').upsert(
+      [...porId.values()].map((e) => ({ ...e, cliente_id: clienteId })),
+      { onConflict: 'cliente_id,chave_acesso,tipo_evento,sequencia' },
+    );
+    if (error) throw new Error('Erro ao gravar eventos: ' + error.message);
+    resumo.eventos += porId.size;
+    // Cancelamento (110111): marca as notas como canceladas
+    const cancel = [...porId.values()].filter((e) => e.tipo_evento === '110111').map((e) => e.chave_acesso);
+    if (cancel.length) {
+      await admin.from('documentos_fiscais').update({ situacao_nfe: '3', atualizado_em: agora })
+        .eq('cliente_id', clienteId).in('chave_acesso', cancel);
+    }
   }
 }
 
@@ -441,6 +456,7 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
     }
   }
 
+  const inicio = Date.now();
   let ultNSU = amb === 'producao' ? (certRow.ult_nsu || '000000000000000') : '000000000000000';
   const resumo = { lotes: 0, documentos: 0, resumos: 0, completos: 0, eventos: 0, ignorados: 0, mantidos: 0 };
   let ultimo = null;
@@ -452,28 +468,24 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
       resumo.lotes++;
       if (r.cStat !== '138') break; // 137 = nada novo; outros = erro/rejeição
 
+      // Interpreta o lote inteiro e grava de uma vez (mais rápido)
+      const docs = [];
+      const eventos = [];
       for (const d of r.documentos) {
         const xml = descompactar(d.conteudo);
         const it = interpretarDocumento({ nsu: d.nsu, schema: d.schema, xml, cnpjCliente: cnpjLimpo });
-        if (it.tipo === 'documento') {
-          const st = await gravarDocumento(admin, certRow.cliente_id, it.registro);
-          resumo.documentos++;
-          if (st === 'mantido') resumo.mantidos++;
-          else if (it.registro.situacao_xml === 'completo') resumo.completos++;
-          else resumo.resumos++;
-        } else if (it.tipo === 'evento') {
-          await gravarEvento(admin, certRow.cliente_id, it.registro);
-          resumo.eventos++;
-        } else {
-          resumo.ignorados++;
-        }
+        if (it.tipo === 'documento') docs.push(it.registro);
+        else if (it.tipo === 'evento') eventos.push(it.registro);
+        else resumo.ignorados++;
       }
+      await gravarLote(admin, certRow.cliente_id, docs, eventos, resumo);
 
       ultNSU = r.ultNSU || ultNSU;
       if (amb === 'producao') {
         await admin.from('certificados_clientes').update({ ult_nsu: ultNSU }).eq('id', certRow.id);
       }
       if (r.ultNSU && r.maxNSU && r.ultNSU === r.maxNSU) break; // fila esvaziada
+      if (Date.now() - inicio > LIMITE_TEMPO_MS) break;          // continua na próxima execução
     }
 
     await admin.from('captura_logs').insert({
