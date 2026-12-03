@@ -1,48 +1,80 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { Loader2, Search, Download, RefreshCw, FileCode2, FileSpreadsheet } from 'lucide-react'
-import PortalSefaz from '../components/fiscal/PortalSefaz'
+import { lerCsvPortal, gerarXlsx, salvarComEscolha } from '../lib/fiscalArquivos'
+import {
+  Loader2, Search, Download, RefreshCw, FileCode2, FileSpreadsheet, Upload, PackageOpen, Printer,
+  ArrowDownToLine, ArrowUpFromLine, ShieldCheck, AlertTriangle, CheckCircle2,
+} from 'lucide-react'
 
-// Documentos Fiscais (Fase 1 da automação fiscal): notas capturadas da SEFAZ
-// pela Distribuição DF-e, com filtros, resumo por competência, relatório por
-// CFOP e download do XML.
+// Documentos Fiscais: notas de entrada capturadas da SEFAZ (Distribuição DF-e), notas emitidas
+// e conferência pelos relatórios do portal NFENC (SEFAZ-BA), impostos por CFOP e pacote do mês
+// (XMLs + relatório em Excel) para importação no Domínio.
 
 const brl = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+const num2 = (v) => Math.round((Number(v) || 0) * 100) / 100
 const dataBR = (d) => (d ? new Date(d).toLocaleDateString('pt-BR', { timeZone: 'America/Bahia' }) : '')
-const fmtCnpj = (c) => (c && c.length === 14 ? c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : c || '')
+const fmtDoc = (c) => {
+  if (!c) return ''
+  if (c.length === 14) return c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5')
+  if (c.length === 11) return c.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4')
+  return c
+}
 const fmtComp = (c) => (c ? `${c.slice(5, 7)}/${c.slice(0, 4)}` : '')
+const soDigitos = (s) => String(s || '').replace(/\D/g, '')
+const nomeArquivo = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w\s.-]/g, '').replace(/\s+/g, ' ').trim()
 
 const SITUACAO = {
   '1': { label: 'Autorizada', cor: 'bg-green-50 text-green-700 border-green-200' },
   '2': { label: 'Denegada', cor: 'bg-gray-100 text-gray-600 border-gray-200' },
   '3': { label: 'Cancelada', cor: 'bg-red-50 text-red-700 border-red-200' },
 }
+const CONF = {
+  ok: { label: 'Confere', cor: 'bg-green-50 text-green-700 border-green-200' },
+  falta_no_sistema: { label: 'Falta no sistema', cor: 'bg-red-50 text-red-700 border-red-200' },
+  falta_no_portal: { label: 'Não está no portal', cor: 'bg-amber-50 text-amber-700 border-amber-200' },
+  valor_divergente: { label: 'Valor divergente', cor: 'bg-red-50 text-red-700 border-red-200' },
+  situacao_divergente: { label: 'Situação divergente', cor: 'bg-amber-50 text-amber-700 border-amber-200' },
+}
+const ehCancelada = (s) => /cancel/i.test(s || '')
 
-function baixarArquivo(nome, conteudo, tipo) {
-  const blob = new Blob([conteudo], { type: tipo })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = nome
-  a.click()
-  URL.revokeObjectURL(url)
+function Card({ icone: Icone, titulo, cor, children, onClick, ativo }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={`card text-left p-4 flex-1 min-w-[240px] transition border-2 ${ativo ? 'border-brand-500' : 'border-transparent hover:border-gray-200'}`}>
+      <div className={`flex items-center gap-2 text-sm font-semibold ${cor}`}><Icone className="w-4 h-4" /> {titulo}</div>
+      <div className="mt-2 text-sm text-gray-600 space-y-0.5">{children}</div>
+    </button>
+  )
 }
 
 export default function DocumentosFiscais() {
-  const [clientes, setClientes] = useState([]) // clientes com certificado cadastrado
+  const [clientes, setClientes] = useState([])
   const [clienteId, setClienteId] = useState('')
   const [competencia, setCompetencia] = useState('')
+  const [aba, setAba] = useState('entradas')
   const [situacao, setSituacao] = useState('validas')
   const [busca, setBusca] = useState('')
-  const [aba, setAba] = useState('notas')
-  const [docs, setDocs] = useState([])
-  const [resumo, setResumo] = useState([])
+  const [mostrarOk, setMostrarOk] = useState(false)
+
+  const [resumoEnt, setResumoEnt] = useState([])
+  const [resumoSai, setResumoSai] = useState([])
+  const [entradas, setEntradas] = useState([])
+  const [emitidas, setEmitidas] = useState([])
+  const [conferencia, setConferencia] = useState([])
   const [cfops, setCfops] = useState([])
+  const [importacoes, setImportacoes] = useState([])
+
   const [loading, setLoading] = useState(true)
   const [capturando, setCapturando] = useState(false)
+  const [importando, setImportando] = useState(false)
+  const [gerando, setGerando] = useState(false)
+  const [arrastando, setArrastando] = useState(false)
+  const inputRef = useRef(null)
 
   useEffect(() => { carregarClientes() }, [])
   useEffect(() => { if (clienteId) carregarDados() }, [clienteId, competencia])
+
+  const clienteAtual = clientes.find((c) => c.id === clienteId)
 
   async function carregarClientes() {
     const { data: certs } = await supabase.from('certificados_clientes').select('cliente_id, cnpj, status, ult_nsu')
@@ -57,63 +89,90 @@ export default function DocumentosFiscais() {
 
   async function carregarDados() {
     setLoading(true)
-    let q = supabase
-      .from('documentos_fiscais')
-      .select('id, chave_acesso, numero, serie, tipo_documento, cnpj_emitente, nome_emitente, data_emissao, valor_total, competencia, situacao_xml, situacao_nfe')
-      .eq('cliente_id', clienteId)
-      .order('data_emissao', { ascending: false })
-      .limit(2000)
-    if (competencia) q = q.eq('competencia', competencia)
-    let qc = supabase.from('relatorio_entradas_cfop').select('*').eq('cliente_id', clienteId).order('competencia', { ascending: false })
-    if (competencia) qc = qc.eq('competencia', competencia)
-    const [d, r, c] = await Promise.all([
-      q,
+    const porComp = (q) => (competencia ? q.eq('competencia', competencia) : q)
+    const [re, rs, en, em, co, cf, im] = await Promise.all([
       supabase.from('relatorio_entradas_competencia').select('*').eq('cliente_id', clienteId).order('competencia', { ascending: false }),
-      qc,
+      supabase.from('relatorio_saidas_competencia').select('*').eq('cliente_id', clienteId).order('competencia', { ascending: false }),
+      porComp(supabase.from('documentos_fiscais')
+        .select('id, chave_acesso, numero, serie, cnpj_emitente, nome_emitente, data_emissao, valor_total, competencia, situacao_xml, situacao_nfe')
+        .eq('cliente_id', clienteId)).order('data_emissao', { ascending: false }).limit(5000),
+      porComp(supabase.from('portal_notas_sefaz').select('*').eq('cliente_id', clienteId).eq('tipo', 'emitidas'))
+        .order('data_emissao', { ascending: false }).limit(5000),
+      porComp(supabase.from('conferencia_portal_destinadas').select('*').eq('cliente_id', clienteId)).order('data_emissao', { ascending: false }).limit(5000),
+      porComp(supabase.from('relatorio_entradas_cfop').select('*').eq('cliente_id', clienteId)).order('competencia', { ascending: false }),
+      supabase.from('portal_importacoes').select('*').eq('cliente_id', clienteId).order('importado_em', { ascending: false }).limit(20),
     ])
-    setDocs(d.data || [])
-    setResumo(r.data || [])
-    setCfops(c.data || [])
+    setResumoEnt(re.data || [])
+    setResumoSai(rs.data || [])
+    setEntradas(en.data || [])
+    setEmitidas(em.data || [])
+    setConferencia(co.data || [])
+    setCfops(cf.data || [])
+    setImportacoes(im.data || [])
     setLoading(false)
   }
 
-  const filtrados = useMemo(() => {
+  // ---------- Números do painel ----------
+  const competencias = useMemo(() => {
+    const s = new Set([...resumoEnt.map((r) => r.competencia), ...resumoSai.map((r) => r.competencia)].filter(Boolean))
+    return [...s].sort().reverse()
+  }, [resumoEnt, resumoSai])
+
+  const painel = useMemo(() => {
+    const ent = { validas: 0, canceladas: 0, completo: 0, resumo: 0, valor: 0 }
+    for (const d of entradas) {
+      if (d.situacao_nfe === '3') { ent.canceladas++; continue }
+      if (d.situacao_nfe === '2') continue
+      ent.validas++
+      ent.valor += Number(d.valor_total || 0)
+      if (d.situacao_xml === 'completo') ent.completo++
+      else ent.resumo++
+    }
+    const sai = { validas: 0, canceladas: 0, valor: 0 }
+    for (const d of emitidas) {
+      if (ehCancelada(d.situacao)) { sai.canceladas++; continue }
+      sai.validas++
+      sai.valor += Number(d.valor || 0)
+    }
+    const conf = {}
+    for (const r of conferencia) conf[r.status] = (conf[r.status] || 0) + 1
+    const totalConf = conferencia.length
+    const divergencias = totalConf - (conf.ok || 0)
+    return { ent, sai, conf, totalConf, divergencias }
+  }, [entradas, emitidas, conferencia])
+
+  const historico = useMemo(() => competencias.map((c) => {
+    const e = resumoEnt.find((r) => r.competencia === c) || {}
+    const s = resumoSai.find((r) => r.competencia === c) || {}
+    return {
+      competencia: c,
+      entNotas: e.notas_validas || 0, entValor: e.valor_notas_validas || 0, entResumo: e.so_resumo || 0,
+      saiNotas: s.notas_validas, saiValor: s.valor_saidas, saiImportado: !!s.competencia,
+    }
+  }), [competencias, resumoEnt, resumoSai])
+
+  const entradasFiltradas = useMemo(() => {
     const t = busca.trim().toLowerCase()
-    return docs.filter((d) => {
+    return entradas.filter((d) => {
       if (situacao === 'validas' && ['2', '3'].includes(d.situacao_nfe)) return false
       if (situacao === 'canceladas' && d.situacao_nfe !== '3') return false
       if (situacao === 'resumo' && (d.situacao_xml !== 'resumo' || ['2', '3'].includes(d.situacao_nfe))) return false
-      if (situacao === 'completo' && d.situacao_xml !== 'completo') return false
       if (!t) return true
-      return (d.nome_emitente || '').toLowerCase().includes(t) || (d.cnpj_emitente || '').includes(t.replace(/\D/g, '') || '§') ||
+      return (d.nome_emitente || '').toLowerCase().includes(t) || (d.cnpj_emitente || '').includes(soDigitos(t) || '§') ||
         String(d.numero || '').includes(t) || (d.chave_acesso || '').includes(t)
     })
-  }, [docs, situacao, busca])
+  }, [entradas, situacao, busca])
 
-  const totalFiltrado = filtrados.filter((d) => !['2', '3'].includes(d.situacao_nfe)).reduce((s, d) => s + Number(d.valor_total || 0), 0)
-  const competencias = resumo.map((r) => r.competencia).filter(Boolean)
-  const clienteAtual = clientes.find((c) => c.id === clienteId)
+  const emitidasFiltradas = useMemo(() => {
+    const t = busca.trim().toLowerCase()
+    if (!t) return emitidas
+    return emitidas.filter((d) => (d.nome_contraparte || '').toLowerCase().includes(t) || (d.cnpj_contraparte || '').includes(soDigitos(t) || '§') ||
+      String(d.numero || '').includes(t) || (d.chave_acesso || '').includes(t))
+  }, [emitidas, busca])
 
-  async function baixarXml(doc) {
-    const { data, error } = await supabase.from('documentos_fiscais').select('xml').eq('id', doc.id).single()
-    if (error || !data?.xml) { alert('XML não disponível.'); return }
-    const prefixo = doc.situacao_xml === 'completo' ? 'NFe' : 'resumo-NFe'
-    baixarArquivo(`${prefixo}${doc.chave_acesso}.xml`, data.xml, 'application/xml')
-  }
+  const conferenciaVisivel = conferencia.filter((r) => mostrarOk || r.status !== 'ok')
 
-  function exportarCsv() {
-    const linhas = [['Emissão', 'Número', 'Série', 'Emitente', 'CNPJ emitente', 'Valor', 'Situação', 'XML', 'Chave de acesso']]
-    for (const d of filtrados) {
-      linhas.push([
-        dataBR(d.data_emissao), d.numero, d.serie, d.nome_emitente, fmtCnpj(d.cnpj_emitente),
-        String(Number(d.valor_total || 0).toFixed(2)).replace('.', ','),
-        SITUACAO[d.situacao_nfe]?.label || d.situacao_nfe || '', d.situacao_xml === 'completo' ? 'Completo' : 'Resumo', `'${d.chave_acesso}`,
-      ])
-    }
-    const csv = linhas.map((l) => l.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n')
-    baixarArquivo(`notas-entrada-${clienteAtual?.nome || 'cliente'}-${competencia || 'todas'}.csv`, '﻿' + csv, 'text/csv;charset=utf-8')
-  }
-
+  // ---------- Ações ----------
   async function capturarAgora() {
     if (!clienteAtual?.cert?.cnpj) return
     setCapturando(true)
@@ -136,6 +195,175 @@ export default function DocumentosFiscais() {
     }
   }
 
+  async function importar(files) {
+    files = [...(files || [])].filter((f) => /\.csv$/i.test(f.name))
+    if (!files.length || !clienteAtual) { if (files) alert('Selecione os arquivos .csv gerados no portal (rpt_cons_emit.csv e rpt_cons_dest.csv).'); return }
+    setImportando(true)
+    const msgs = []
+    const comps = new Set()
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      const cnpjCliente = soDigitos(clienteAtual.cert?.cnpj || clienteAtual.cnpj)
+      for (const f of files) {
+        try {
+          const texto = new TextDecoder('windows-1252').decode(await f.arrayBuffer())
+          const { tipo, linhas } = lerCsvPortal(texto)
+          if (tipo === 'emitidas' && cnpjCliente && !linhas.some((l) => l.chave_acesso.slice(6, 20) === cnpjCliente)) {
+            throw new Error(`as notas não foram emitidas pelo CNPJ ${fmtDoc(cnpjCliente)}. Confira o cliente selecionado.`)
+          }
+          const datas = linhas.map((l) => l.data_autorizacao || l.data_emissao).filter(Boolean).sort()
+          const { data: imp, error: e1 } = await supabase.from('portal_importacoes').insert({
+            cliente_id: clienteAtual.id, tipo, arquivo_nome: f.name, total_linhas: linhas.length,
+            periodo_de: datas[0]?.slice(0, 10) || null, periodo_ate: datas[datas.length - 1]?.slice(0, 10) || null,
+            importado_por: user?.id || null,
+          }).select('id').single()
+          if (e1) throw new Error(e1.message)
+          const agora = new Date().toISOString()
+          for (let i = 0; i < linhas.length; i += 500) {
+            const lote = linhas.slice(i, i + 500).map((l) => ({ ...l, cliente_id: clienteAtual.id, tipo, importacao_id: imp.id, atualizado_em: agora }))
+            const { error } = await supabase.from('portal_notas_sefaz').upsert(lote, { onConflict: 'cliente_id,tipo,chave_acesso' })
+            if (error) throw new Error(error.message)
+          }
+          linhas.forEach((l) => l.competencia && comps.add(l.competencia))
+          msgs.push(`✅ ${f.name}: ${linhas.length} notas ${tipo === 'emitidas' ? 'EMITIDAS (saídas)' : 'DESTINADAS (entradas)'}`)
+        } catch (e) {
+          msgs.push(`❌ ${f.name}: ${e.message}`)
+        }
+      }
+    } finally {
+      setImportando(false)
+      if (inputRef.current) inputRef.current.value = ''
+    }
+    alert(msgs.join('\n'))
+    if (comps.size === 1) {
+      const c = [...comps][0]
+      if (c !== competencia) { setCompetencia(c); return }
+    }
+    carregarDados()
+  }
+
+  async function lerXmls() {
+    const out = []
+    for (let de = 0; ; de += 200) {
+      const { data, error } = await supabase.from('documentos_fiscais').select('chave_acesso, xml')
+        .eq('cliente_id', clienteId).eq('competencia', competencia).eq('situacao_xml', 'completo')
+        .order('data_emissao').range(de, de + 199)
+      if (error) throw new Error(error.message)
+      out.push(...(data || []))
+      if (!data || data.length < 200) break
+    }
+    return out
+  }
+
+  function abasRelatorio() {
+    const ent = [['Emissão', 'Número', 'Série', 'Emitente', 'CNPJ emitente', 'Valor', 'Situação', 'XML', 'Chave de acesso']]
+    for (const d of entradas) {
+      ent.push([dataBR(d.data_emissao), d.numero, d.serie, d.nome_emitente, fmtDoc(d.cnpj_emitente), num2(d.valor_total),
+        SITUACAO[d.situacao_nfe]?.label || 'Autorizada', d.situacao_xml === 'completo' ? 'Completo' : 'Só resumo', d.chave_acesso])
+    }
+    const sai = [['Emissão', 'Número', 'Destinatário', 'CNPJ/CPF', 'UF', 'Valor', 'Situação', 'Operação', 'Chave de acesso']]
+    for (const d of emitidas) {
+      sai.push([dataBR(d.data_emissao), d.numero, d.nome_contraparte, fmtDoc(d.cnpj_contraparte), d.uf, num2(d.valor), d.situacao, d.tipo_operacao, d.chave_acesso])
+    }
+    const conf = [['Emissão', 'Número', 'Emitente', 'Valor portal', 'Valor sistema', 'Situação portal', 'Situação sistema', 'Resultado', 'Chave de acesso']]
+    for (const r of conferencia) {
+      conf.push([dataBR(r.data_emissao), r.numero, r.emitente, r.valor_portal != null ? num2(r.valor_portal) : '', r.valor_sistema != null ? num2(r.valor_sistema) : '',
+        r.situacao_portal, r.situacao_sistema, CONF[r.status]?.label || r.status, r.chave_acesso])
+    }
+    const imp = [['Competência', 'CFOP', 'Notas', 'Mercadorias', 'BC ICMS', 'ICMS destacado', 'ICMS-ST', 'IPI', 'PIS', 'COFINS']]
+    for (const c of cfops) {
+      imp.push([fmtComp(c.competencia), c.cfop, Number(c.notas) || 0, num2(c.valor_mercadorias), num2(c.bc_icms), num2(c.icms_destacado), num2(c.icms_st), num2(c.ipi), num2(c.pis), num2(c.cofins)])
+    }
+    const { ent: e, sai: s, divergencias, totalConf } = painel
+    const resumo = [
+      ['Item', 'Valor'],
+      ['Cliente', `${clienteAtual?.nome || ''} — ${fmtDoc(clienteAtual?.cert?.cnpj)}`],
+      ['Competência', competencia ? fmtComp(competencia) : 'Todas'],
+      ['Entradas — notas válidas', e.validas],
+      ['Entradas — valor', num2(e.valor)],
+      ['Entradas — canceladas', e.canceladas],
+      ['Entradas — com XML completo', e.completo],
+      ['Entradas — só resumo (sem XML)', e.resumo],
+      ['Saídas (portal) — notas válidas', emitidas.length ? s.validas : 'relatório não importado'],
+      ['Saídas (portal) — valor', emitidas.length ? num2(s.valor) : ''],
+      ['Saídas (portal) — canceladas', emitidas.length ? s.canceladas : ''],
+      ['Conferência com o portal', totalConf ? (divergencias ? `${divergencias} ocorrência(s)` : 'Tudo confere') : 'relatório não importado'],
+      ['Gerado em', new Date().toLocaleString('pt-BR', { timeZone: 'America/Bahia' })],
+    ]
+    return [
+      { nome: 'Resumo', linhas: resumo },
+      { nome: 'Entradas', linhas: ent },
+      { nome: 'Saídas (portal)', linhas: sai },
+      { nome: 'Conferência', linhas: conf },
+      { nome: 'Impostos por CFOP', linhas: imp },
+    ]
+  }
+
+  async function baixarPacote() {
+    if (!competencia) { alert('Escolha uma competência para gerar o pacote do mês.'); return }
+    setGerando(true)
+    try {
+      const { default: JSZip } = await import('jszip')
+      const base = nomeArquivo(`${clienteAtual?.nome || 'Cliente'} - ${competencia.slice(5, 7)}-${competencia.slice(0, 4)}`)
+      const zip = new JSZip()
+      const xmls = await lerXmls()
+      const pasta = zip.folder('XML Entradas')
+      for (const x of xmls) if (x.xml) pasta.file(`NFe${x.chave_acesso}-procNFe.xml`, x.xml)
+      zip.file(`Relatorio ${base}.xlsx`, await gerarXlsx(abasRelatorio()))
+      const blob = await zip.generateAsync({ type: 'blob' })
+      const ok = await salvarComEscolha(blob, `${base}.zip`, { descricao: 'Pacote ZIP', mime: 'application/zip', extensao: '.zip' })
+      if (ok) {
+        const falta = painel.ent.resumo
+        alert(`Pacote gerado: ${xmls.length} XML(s) de entrada + relatório em Excel.` +
+          (falta ? `\n\nAtenção: ${falta} nota(s) válida(s) estão só com resumo (sem XML) — estão listadas no relatório.` : ''))
+      }
+    } catch (e) {
+      alert(`Erro ao gerar o pacote: ${e.message}`)
+    } finally {
+      setGerando(false)
+    }
+  }
+
+  async function baixarPlanilha() {
+    const base = nomeArquivo(`${clienteAtual?.nome || 'Cliente'} - ${competencia ? `${competencia.slice(5, 7)}-${competencia.slice(0, 4)}` : 'todas'}`)
+    await salvarComEscolha(await gerarXlsx(abasRelatorio()), `Relatorio ${base}.xlsx`,
+      { descricao: 'Planilha Excel', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', extensao: '.xlsx' })
+  }
+
+  function imprimir() {
+    const { ent: e, sai: s, divergencias, totalConf } = painel
+    const linhas = (cab, rows) => `<table><thead><tr>${cab.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td>${v ?? ''}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>Relatório fiscal</title><style>
+      body{font-family:Calibri,Arial,sans-serif;font-size:11px;color:#222;margin:24px}
+      h1{font-size:18px;color:#1F3B57;margin:0}h2{font-size:13px;color:#9C7A29;margin:18px 0 6px}
+      .sub{color:#595959;margin:2px 0 12px}.cards{display:flex;gap:10px}.c{border:1px solid #ccd;border-radius:6px;padding:8px 10px;flex:1}
+      table{border-collapse:collapse;width:100%}th{background:#1F3B57;color:#fff;text-align:left;padding:4px}td{border-bottom:1px solid #e4e8ee;padding:3px 4px}
+      td:nth-child(n+4){white-space:nowrap}@page{size:A4 landscape;margin:12mm}</style></head><body>
+      <h1>CARSANT Contabilidade — Relatório Fiscal</h1>
+      <div class="sub">${clienteAtual?.nome || ''} — ${fmtDoc(clienteAtual?.cert?.cnpj)} · Competência ${competencia ? fmtComp(competencia) : 'todas'} · gerado em ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Bahia' })}</div>
+      <div class="cards">
+        <div class="c"><b>Entradas</b><br>${e.validas} notas · ${brl(e.valor)}<br>${e.canceladas} canceladas · ${e.completo} com XML · ${e.resumo} só resumo</div>
+        <div class="c"><b>Saídas (portal)</b><br>${emitidas.length ? `${s.validas} notas · ${brl(s.valor)}<br>${s.canceladas} canceladas` : 'relatório não importado'}</div>
+        <div class="c"><b>Conferência com o portal</b><br>${totalConf ? (divergencias ? `${divergencias} ocorrência(s) para conferir` : 'Tudo confere') : 'relatório não importado'}</div>
+      </div>
+      <h2>Notas de entrada</h2>${linhas(['Emissão', 'Número', 'Emitente', 'CNPJ', 'Valor', 'Situação', 'XML'], entradas.map((d) => [dataBR(d.data_emissao), d.numero, d.nome_emitente, fmtDoc(d.cnpj_emitente), brl(d.valor_total), SITUACAO[d.situacao_nfe]?.label || 'Autorizada', d.situacao_xml === 'completo' ? 'Completo' : 'Resumo']))}
+      ${emitidas.length ? `<h2>Notas emitidas (portal)</h2>${linhas(['Emissão', 'Número', 'Destinatário', 'CNPJ/CPF', 'Valor', 'Situação', 'Operação'], emitidas.map((d) => [dataBR(d.data_emissao), d.numero, d.nome_contraparte, fmtDoc(d.cnpj_contraparte), brl(d.valor), d.situacao, d.tipo_operacao]))}` : ''}
+      ${cfops.length ? `<h2>Impostos por CFOP (entradas com XML)</h2>${linhas(['Competência', 'CFOP', 'Notas', 'Mercadorias', 'BC ICMS', 'ICMS', 'ICMS-ST', 'IPI', 'PIS', 'COFINS'], cfops.map((c) => [fmtComp(c.competencia), c.cfop, c.notas, brl(c.valor_mercadorias), brl(c.bc_icms), brl(c.icms_destacado), brl(c.icms_st), brl(c.ipi), brl(c.pis), brl(c.cofins)]))}` : ''}
+      <script>window.onload=()=>setTimeout(()=>window.print(),300)</script></body></html>`
+    const w = window.open('', '_blank')
+    if (!w) { alert('Permita pop-ups para imprimir o relatório.'); return }
+    w.document.write(html)
+    w.document.close()
+  }
+
+  async function baixarXml(doc) {
+    const { data, error } = await supabase.from('documentos_fiscais').select('xml').eq('id', doc.id).single()
+    if (error || !data?.xml) { alert('XML não disponível.'); return }
+    const prefixo = doc.situacao_xml === 'completo' ? 'NFe' : 'resumo-NFe'
+    await salvarComEscolha(new Blob([data.xml], { type: 'application/xml' }), `${prefixo}${doc.chave_acesso}.xml`)
+  }
+
+  // ---------- Tela ----------
   if (!loading && !clientes.length) {
     return (
       <div className="p-6 max-w-7xl mx-auto">
@@ -145,26 +373,56 @@ export default function DocumentosFiscais() {
     )
   }
 
+  const { ent, sai, conf, totalConf, divergencias } = painel
+  const ultImpEmit = importacoes.find((i) => i.tipo === 'emitidas')
+  const ultImpDest = importacoes.find((i) => i.tipo === 'destinadas')
+
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-6 max-w-7xl mx-auto space-y-5 relative"
+      onDragOver={(e) => { e.preventDefault(); setArrastando(true) }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setArrastando(false) }}
+      onDrop={(e) => { e.preventDefault(); setArrastando(false); importar(e.dataTransfer.files) }}>
+
+      {arrastando && (
+        <div className="absolute inset-0 z-20 bg-brand-50/90 border-4 border-dashed border-brand-400 rounded-xl flex items-center justify-center pointer-events-none">
+          <div className="text-center text-brand-700">
+            <Upload className="w-10 h-10 mx-auto" />
+            <div className="font-semibold mt-2">Solte aqui os relatórios do portal (rpt_cons_emit.csv e rpt_cons_dest.csv)</div>
+          </div>
+        </div>
+      )}
+
+      {/* Cabeçalho */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-800">🧾 Documentos Fiscais</h1>
-          <p className="text-sm text-gray-500 mt-1">NF-e de entrada capturadas da SEFAZ (Ambiente Nacional) — captura automática 3x ao dia — e relatórios do portal NFENC (SEFAZ-BA).</p>
+          <p className="text-sm text-gray-500 mt-1">Entradas capturadas da SEFAZ 3x ao dia · saídas e conferência pelos relatórios do portal SEFAZ-BA.</p>
         </div>
-        <button onClick={capturarAgora} disabled={capturando || !clienteAtual}
-          className="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
-          {capturando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-          Capturar agora
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={capturarAgora} disabled={capturando || !clienteAtual}
+            className="inline-flex items-center gap-2 border border-gray-200 hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg disabled:opacity-50">
+            {capturando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Capturar agora
+          </button>
+          <input ref={inputRef} type="file" accept=".csv,text/csv" multiple className="hidden" onChange={(e) => importar(e.target.files)} />
+          <button onClick={() => inputRef.current?.click()} disabled={importando || !clienteAtual}
+            className="inline-flex items-center gap-2 border border-gray-200 hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg disabled:opacity-50">
+            {importando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} Importar relatórios do portal
+          </button>
+          <button onClick={baixarPacote} disabled={gerando || !competencia}
+            title={competencia ? 'XMLs das entradas + relatório em Excel, em um arquivo ZIP' : 'Escolha uma competência'}
+            className="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
+            {gerando ? <Loader2 className="w-4 h-4 animate-spin" /> : <PackageOpen className="w-4 h-4" />} Pacote do mês (ZIP)
+          </button>
+        </div>
       </div>
 
+      {/* Filtros principais */}
       <div className="flex flex-wrap gap-3 items-end">
         <label className="text-sm">
           <span className="block text-gray-600 mb-1">Cliente</span>
           <select value={clienteId} onChange={(e) => { setClienteId(e.target.value); setCompetencia('') }}
-            className="border border-gray-200 rounded-lg px-3 py-2 text-sm min-w-[260px]">
-            {clientes.map((c) => <option key={c.id} value={c.id}>{c.nome} — {fmtCnpj(c.cert?.cnpj)}</option>)}
+            className="border border-gray-200 rounded-lg px-3 py-2 text-sm min-w-[280px]">
+            {clientes.map((c) => <option key={c.id} value={c.id}>{c.nome} — {fmtDoc(c.cert?.cnpj)}</option>)}
           </select>
         </label>
         <label className="text-sm">
@@ -174,165 +432,313 @@ export default function DocumentosFiscais() {
             {competencias.map((c) => <option key={c} value={c}>{fmtComp(c)}</option>)}
           </select>
         </label>
-        <label className="text-sm">
-          <span className="block text-gray-600 mb-1">Situação</span>
-          <select value={situacao} onChange={(e) => setSituacao(e.target.value)} className="border border-gray-200 rounded-lg px-3 py-2 text-sm">
-            <option value="validas">Válidas (sem canceladas)</option>
-            <option value="todas">Todas</option>
-            <option value="completo">Com XML completo</option>
-            <option value="resumo">Só resumo</option>
-            <option value="canceladas">Canceladas</option>
-          </select>
-        </label>
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input type="text" placeholder="Emitente, CNPJ, número ou chave..." value={busca} onChange={(e) => setBusca(e.target.value)}
-            className="w-full border border-gray-200 rounded-lg pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
-        </div>
-      </div>
-
-      {/* Resumo por competência */}
-      <div className="card overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-gray-100 text-gray-700">
-              <th className="text-left px-4 py-2.5 font-semibold">Competência</th>
-              <th className="text-right px-3 py-2.5 font-semibold">Notas válidas</th>
-              <th className="text-right px-3 py-2.5 font-semibold">Canceladas</th>
-              <th className="text-right px-3 py-2.5 font-semibold">XML completo</th>
-              <th className="text-right px-3 py-2.5 font-semibold">Só resumo</th>
-              <th className="text-right px-4 py-2.5 font-semibold">Valor das válidas</th>
-            </tr>
-          </thead>
-          <tbody>
-            {resumo.map((r) => (
-              <tr key={r.competencia} onClick={() => setCompetencia(r.competencia)}
-                className={`border-b border-gray-50 hover:bg-gray-50 cursor-pointer ${competencia === r.competencia ? 'bg-blue-50' : ''}`}>
-                <td className="px-4 py-2 font-medium text-gray-800">{fmtComp(r.competencia)}</td>
-                <td className="px-3 py-2 text-right">{r.notas_validas}</td>
-                <td className="px-3 py-2 text-right text-red-600">{r.notas_canceladas || ''}</td>
-                <td className="px-3 py-2 text-right text-green-700">{r.com_xml_completo}</td>
-                <td className="px-3 py-2 text-right text-amber-700">{r.so_resumo || ''}</td>
-                <td className="px-4 py-2 text-right font-medium">{brl(r.valor_notas_validas)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="flex items-center gap-2 border-b border-gray-200">
-        {[['notas', `Notas de entrada (${filtrados.length})`], ['cfop', 'Relatório por CFOP'], ['saidas', 'Notas emitidas (portal)'], ['conferencia', 'Conferência com o portal']].map(([id, label]) => (
-          <button key={id} onClick={() => setAba(id)}
-            className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px ${aba === id ? 'border-brand-600 text-brand-700' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
-            {label}
-          </button>
-        ))}
         <div className="flex-1" />
-        {aba === 'notas' && (
-          <button onClick={exportarCsv} className="inline-flex items-center gap-1.5 text-sm text-gray-600 hover:text-gray-800 px-3 py-1.5">
-            <FileSpreadsheet className="w-4 h-4" /> Exportar planilha
-          </button>
-        )}
+        <button onClick={baixarPlanilha} className="inline-flex items-center gap-1.5 text-sm text-gray-600 hover:text-gray-800 px-2 py-2">
+          <FileSpreadsheet className="w-4 h-4" /> Planilha Excel
+        </button>
+        <button onClick={imprimir} className="inline-flex items-center gap-1.5 text-sm text-gray-600 hover:text-gray-800 px-2 py-2">
+          <Printer className="w-4 h-4" /> Imprimir / PDF
+        </button>
       </div>
 
-      {(aba === 'saidas' || aba === 'conferencia') ? (
-        <PortalSefaz cliente={clienteAtual} competencia={competencia} modo={aba} onImportado={carregarDados} />
-      ) : loading ? (
+      {loading ? (
         <div className="flex items-center justify-center h-40"><Loader2 className="w-8 h-8 animate-spin text-brand-600" /></div>
-      ) : aba === 'notas' ? (
-        <div className="card overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-100 text-gray-700">
-                <th className="text-left px-4 py-2.5 font-semibold">Emissão</th>
-                <th className="text-left px-3 py-2.5 font-semibold">Número</th>
-                <th className="text-left px-3 py-2.5 font-semibold">Emitente</th>
-                <th className="text-right px-3 py-2.5 font-semibold">Valor</th>
-                <th className="text-center px-3 py-2.5 font-semibold">Situação</th>
-                <th className="text-center px-3 py-2.5 font-semibold">XML</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtrados.map((d) => {
-                const s = SITUACAO[d.situacao_nfe] || SITUACAO['1']
-                return (
-                  <tr key={d.id} className="border-b border-gray-50 hover:bg-gray-50">
-                    <td className="px-4 py-2 whitespace-nowrap">{dataBR(d.data_emissao)}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">{d.numero}{d.serie ? `/${d.serie}` : ''}</td>
-                    <td className="px-3 py-2">
-                      <div className="font-medium text-gray-800">{d.nome_emitente}</div>
-                      <div className="text-xs text-gray-500">{fmtCnpj(d.cnpj_emitente)}</div>
-                    </td>
-                    <td className={`px-3 py-2 text-right whitespace-nowrap ${d.situacao_nfe === '3' ? 'line-through text-gray-400' : ''}`}>{brl(d.valor_total)}</td>
-                    <td className="px-3 py-2 text-center">
-                      <span className={`text-xs px-2 py-0.5 rounded-full border ${s.cor}`}>{s.label}</span>
-                    </td>
-                    <td className="px-3 py-2 text-center">
-                      <button onClick={() => baixarXml(d)} title={d.situacao_xml === 'completo' ? 'Baixar XML completo' : 'Baixar resumo (XML completo ainda não disponível)'}
-                        className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border ${d.situacao_xml === 'completo' ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
-                        {d.situacao_xml === 'completo' ? <FileCode2 className="w-3 h-3" /> : <Download className="w-3 h-3" />}
-                        {d.situacao_xml === 'completo' ? 'Completo' : 'Resumo'}
-                      </button>
-                    </td>
-                  </tr>
-                )
-              })}
-              {!filtrados.length && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-500">Nenhuma nota com esses filtros.</td></tr>
-              )}
-            </tbody>
-            {filtrados.length > 0 && (
-              <tfoot>
-                <tr className="border-t border-gray-200 font-semibold">
-                  <td colSpan={3} className="px-4 py-2.5 text-gray-700">Total (sem canceladas)</td>
-                  <td className="px-3 py-2.5 text-right">{brl(totalFiltrado)}</td>
-                  <td colSpan={2} />
-                </tr>
-              </tfoot>
-            )}
-          </table>
-        </div>
       ) : (
-        <div className="card overflow-x-auto">
-          <p className="text-xs text-gray-500 px-4 pt-3">
-            Considera somente notas com XML completo (itens, CFOP e impostos). ICMS destacado nas notas — o crédito efetivo depende do regime e da operação.
-          </p>
-          <table className="w-full text-sm mt-2">
-            <thead>
-              <tr className="border-b border-gray-100 text-gray-700">
-                <th className="text-left px-4 py-2.5 font-semibold">Competência</th>
-                <th className="text-left px-3 py-2.5 font-semibold">CFOP</th>
-                <th className="text-right px-3 py-2.5 font-semibold">Notas</th>
-                <th className="text-right px-3 py-2.5 font-semibold">Mercadorias</th>
-                <th className="text-right px-3 py-2.5 font-semibold">BC ICMS</th>
-                <th className="text-right px-3 py-2.5 font-semibold">ICMS destacado</th>
-                <th className="text-right px-3 py-2.5 font-semibold">ICMS-ST</th>
-                <th className="text-right px-3 py-2.5 font-semibold">IPI</th>
-                <th className="text-right px-3 py-2.5 font-semibold">PIS</th>
-                <th className="text-right px-4 py-2.5 font-semibold">COFINS</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cfops.map((c) => (
-                <tr key={`${c.competencia}-${c.cfop}`} className="border-b border-gray-50 hover:bg-gray-50">
-                  <td className="px-4 py-2">{fmtComp(c.competencia)}</td>
-                  <td className="px-3 py-2 font-medium">{c.cfop}</td>
-                  <td className="px-3 py-2 text-right">{c.notas}</td>
-                  <td className="px-3 py-2 text-right">{brl(c.valor_mercadorias)}</td>
-                  <td className="px-3 py-2 text-right">{brl(c.bc_icms)}</td>
-                  <td className="px-3 py-2 text-right font-medium">{brl(c.icms_destacado)}</td>
-                  <td className="px-3 py-2 text-right">{brl(c.icms_st)}</td>
-                  <td className="px-3 py-2 text-right">{brl(c.ipi)}</td>
-                  <td className="px-3 py-2 text-right">{brl(c.pis)}</td>
-                  <td className="px-4 py-2 text-right">{brl(c.cofins)}</td>
-                </tr>
-              ))}
-              {!cfops.length && (
-                <tr><td colSpan={10} className="px-4 py-8 text-center text-gray-500">Ainda não há notas com XML completo nesta competência.</td></tr>
+        <>
+          {/* Painel do mês */}
+          <div className="flex flex-wrap gap-3">
+            <Card icone={ArrowDownToLine} titulo="Entradas (SEFAZ)" cor="text-blue-700" onClick={() => setAba('entradas')} ativo={aba === 'entradas'}>
+              <div className="text-lg font-semibold text-gray-800">{brl(ent.valor)}</div>
+              <div>{ent.validas} notas válidas{ent.canceladas ? ` · ${ent.canceladas} canceladas` : ''}</div>
+              <div className={ent.resumo ? 'text-amber-700' : 'text-green-700'}>XML completo: {ent.completo} de {ent.validas}</div>
+            </Card>
+            <Card icone={ArrowUpFromLine} titulo="Saídas (portal)" cor="text-purple-700" onClick={() => setAba('saidas')} ativo={aba === 'saidas'}>
+              {emitidas.length ? (
+                <>
+                  <div className="text-lg font-semibold text-gray-800">{brl(sai.valor)}</div>
+                  <div>{sai.validas} notas válidas{sai.canceladas ? ` · ${sai.canceladas} canceladas` : ''}</div>
+                  <div className="text-xs text-gray-500">{ultImpEmit ? `importado em ${dataBR(ultImpEmit.importado_em)}` : ''}</div>
+                </>
+              ) : (
+                <div className="text-amber-700">Falta importar o relatório de <b>emitidas</b> (rpt_cons_emit.csv).</div>
               )}
-            </tbody>
-          </table>
-        </div>
+            </Card>
+            <Card icone={ShieldCheck} titulo="Conferência com o portal" cor={totalConf && !divergencias ? 'text-green-700' : 'text-amber-700'}
+              onClick={() => setAba('conferencia')} ativo={aba === 'conferencia'}>
+              {totalConf ? (
+                divergencias ? (
+                  <>
+                    <div className="text-lg font-semibold text-amber-700">{divergencias} ocorrência(s)</div>
+                    <div>{conf.ok || 0} de {totalConf} notas conferem</div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-lg font-semibold text-green-700 flex items-center gap-1"><CheckCircle2 className="w-5 h-5" /> Tudo confere</div>
+                    <div>{totalConf} notas do portal = sistema</div>
+                  </>
+                )
+              ) : (
+                <div className="text-amber-700">Falta importar o relatório de <b>destinadas</b> (rpt_cons_dest.csv).</div>
+              )}
+              {ultImpDest && <div className="text-xs text-gray-500">importado em {dataBR(ultImpDest.importado_em)}</div>}
+            </Card>
+          </div>
+
+          {/* Histórico mensal (quando "Todas") */}
+          {!competencia && historico.length > 0 && (
+            <div className="card overflow-x-auto">
+              <div className="px-4 pt-3 text-sm font-medium text-gray-700">Mês a mês — clique para abrir a competência</div>
+              <table className="w-full text-sm mt-1">
+                <thead>
+                  <tr className="border-b border-gray-100 text-gray-700">
+                    <th className="text-left px-4 py-2 font-semibold">Competência</th>
+                    <th className="text-right px-3 py-2 font-semibold">Entradas</th>
+                    <th className="text-right px-3 py-2 font-semibold">Valor entradas</th>
+                    <th className="text-right px-3 py-2 font-semibold">Sem XML</th>
+                    <th className="text-right px-3 py-2 font-semibold">Saídas</th>
+                    <th className="text-right px-4 py-2 font-semibold">Valor saídas</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {historico.map((h) => (
+                    <tr key={h.competencia} onClick={() => setCompetencia(h.competencia)} className="border-b border-gray-50 hover:bg-gray-50 cursor-pointer">
+                      <td className="px-4 py-2 font-medium text-gray-800">{fmtComp(h.competencia)}</td>
+                      <td className="px-3 py-2 text-right">{h.entNotas}</td>
+                      <td className="px-3 py-2 text-right">{brl(h.entValor)}</td>
+                      <td className="px-3 py-2 text-right text-amber-700">{h.entResumo || ''}</td>
+                      <td className="px-3 py-2 text-right">{h.saiImportado ? h.saiNotas : <span className="text-xs text-gray-400">não importado</span>}</td>
+                      <td className="px-4 py-2 text-right">{h.saiImportado ? brl(h.saiValor) : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Abas */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-gray-200">
+            {[
+              ['entradas', `Entradas (${entradasFiltradas.length})`],
+              ['saidas', `Saídas (${emitidasFiltradas.length})`],
+              ['conferencia', `Conferência${totalConf ? (divergencias ? ` (${divergencias})` : ' ✓') : ''}`],
+              ['impostos', 'Impostos por CFOP'],
+            ].map(([id, label]) => (
+              <button key={id} onClick={() => setAba(id)}
+                className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px ${aba === id ? 'border-brand-600 text-brand-700' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
+                {label}
+              </button>
+            ))}
+            <div className="flex-1" />
+            {(aba === 'entradas' || aba === 'saidas') && (
+              <div className="flex gap-2 pb-1">
+                {aba === 'entradas' && (
+                  <select value={situacao} onChange={(e) => setSituacao(e.target.value)} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm">
+                    <option value="validas">Válidas</option>
+                    <option value="todas">Todas</option>
+                    <option value="resumo">Sem XML (só resumo)</option>
+                    <option value="canceladas">Canceladas</option>
+                  </select>
+                )}
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input type="text" placeholder="Nome, CNPJ, número ou chave" value={busca} onChange={(e) => setBusca(e.target.value)}
+                    className="border border-gray-200 rounded-lg pl-8 pr-3 py-1.5 text-sm w-60 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                </div>
+              </div>
+            )}
+            {aba === 'conferencia' && totalConf > 0 && (
+              <label className="text-sm text-gray-600 inline-flex items-center gap-2 pb-1">
+                <input type="checkbox" checked={mostrarOk} onChange={(e) => setMostrarOk(e.target.checked)} /> mostrar as que conferem
+              </label>
+            )}
+          </div>
+
+          {aba === 'entradas' && (
+            <div className="card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-gray-100 text-gray-700">
+                    <th className="text-left px-4 py-2.5 font-semibold">Emissão</th>
+                    <th className="text-left px-3 py-2.5 font-semibold">Número</th>
+                    <th className="text-left px-3 py-2.5 font-semibold">Emitente</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">Valor</th>
+                    <th className="text-center px-3 py-2.5 font-semibold">Situação</th>
+                    <th className="text-center px-3 py-2.5 font-semibold">XML</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entradasFiltradas.map((d) => {
+                    const s = SITUACAO[d.situacao_nfe] || SITUACAO['1']
+                    return (
+                      <tr key={d.id} className="border-b border-gray-50 hover:bg-gray-50">
+                        <td className="px-4 py-2 whitespace-nowrap">{dataBR(d.data_emissao)}</td>
+                        <td className="px-3 py-2 whitespace-nowrap">{d.numero}{d.serie ? `/${d.serie}` : ''}</td>
+                        <td className="px-3 py-2">
+                          <div className="font-medium text-gray-800">{d.nome_emitente}</div>
+                          <div className="text-xs text-gray-500">{fmtDoc(d.cnpj_emitente)}</div>
+                        </td>
+                        <td className={`px-3 py-2 text-right whitespace-nowrap ${d.situacao_nfe === '3' ? 'line-through text-gray-400' : ''}`}>{brl(d.valor_total)}</td>
+                        <td className="px-3 py-2 text-center"><span className={`text-xs px-2 py-0.5 rounded-full border ${s.cor}`}>{s.label}</span></td>
+                        <td className="px-3 py-2 text-center">
+                          <button onClick={() => baixarXml(d)} title={d.situacao_xml === 'completo' ? 'Baixar XML completo' : 'Baixar resumo (XML completo ainda não disponível)'}
+                            className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border ${d.situacao_xml === 'completo' ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
+                            {d.situacao_xml === 'completo' ? <FileCode2 className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                            {d.situacao_xml === 'completo' ? 'Completo' : 'Resumo'}
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {!entradasFiltradas.length && <tr><td colSpan={6} className="px-4 py-8 text-center text-gray-500">Nenhuma nota com esses filtros.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {aba === 'saidas' && (
+            <div className="card overflow-x-auto">
+              {!emitidas.length ? (
+                <div className="p-8 text-center text-sm text-gray-500">
+                  No portal NFENC, faça a <b>Consulta de Emitente</b> do período, clique em <b>Gerar Planilha</b> e importe o arquivo
+                  <b> rpt_cons_emit.csv</b> no botão “Importar relatórios do portal” (ou arraste o arquivo para esta tela).
+                </div>
+              ) : (
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-gray-100 text-gray-700">
+                      <th className="text-left px-4 py-2.5 font-semibold">Emissão</th>
+                      <th className="text-left px-3 py-2.5 font-semibold">Número</th>
+                      <th className="text-left px-3 py-2.5 font-semibold">Destinatário</th>
+                      <th className="text-center px-3 py-2.5 font-semibold">UF</th>
+                      <th className="text-right px-3 py-2.5 font-semibold">Valor</th>
+                      <th className="text-center px-3 py-2.5 font-semibold">Situação</th>
+                      <th className="text-center px-4 py-2.5 font-semibold">Operação</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {emitidasFiltradas.map((d) => {
+                      const canc = ehCancelada(d.situacao)
+                      return (
+                        <tr key={d.id} className="border-b border-gray-50 hover:bg-gray-50">
+                          <td className="px-4 py-2 whitespace-nowrap">{dataBR(d.data_emissao)}</td>
+                          <td className="px-3 py-2">{d.numero}</td>
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-gray-800">{d.nome_contraparte}</div>
+                            <div className="text-xs text-gray-500">{fmtDoc(d.cnpj_contraparte)}</div>
+                          </td>
+                          <td className="px-3 py-2 text-center">{d.uf}</td>
+                          <td className={`px-3 py-2 text-right whitespace-nowrap ${canc ? 'line-through text-gray-400' : ''}`}>{brl(d.valor)}</td>
+                          <td className="px-3 py-2 text-center">
+                            <span className={`text-xs px-2 py-0.5 rounded-full border ${canc ? 'bg-red-50 text-red-700 border-red-200' : 'bg-green-50 text-green-700 border-green-200'}`}>{d.situacao}</span>
+                          </td>
+                          <td className="px-4 py-2 text-center text-xs text-gray-600">{d.tipo_operacao}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {aba === 'conferencia' && (
+            !totalConf ? (
+              <div className="card p-8 text-center text-sm text-gray-500">
+                No portal NFENC, faça a <b>Consulta Destinatário</b> do período, clique em <b>Gerar Planilha</b> e importe o arquivo
+                <b> rpt_cons_dest.csv</b>. O sistema confere sozinho com as notas capturadas da SEFAZ.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className={`card p-4 flex items-center gap-3 ${divergencias ? '' : 'bg-green-50'}`}>
+                  {divergencias ? <AlertTriangle className="w-6 h-6 text-amber-600" /> : <CheckCircle2 className="w-6 h-6 text-green-600" />}
+                  <div className="text-sm">
+                    <div className="font-medium text-gray-800">
+                      {divergencias ? `${divergencias} ocorrência(s) para conferir` : 'Tudo confere: todas as notas do portal estão no sistema, com o mesmo valor e situação.'}
+                    </div>
+                    <div className="text-gray-600 flex flex-wrap gap-x-4">
+                      {Object.entries(conf).map(([k, v]) => <span key={k}>{CONF[k]?.label || k}: <b>{v}</b></span>)}
+                    </div>
+                  </div>
+                </div>
+                {conferenciaVisivel.length > 0 && (
+                  <div className="card overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-gray-100 text-gray-700">
+                          <th className="text-left px-4 py-2.5 font-semibold">Emissão</th>
+                          <th className="text-left px-3 py-2.5 font-semibold">Número</th>
+                          <th className="text-left px-3 py-2.5 font-semibold">Emitente</th>
+                          <th className="text-right px-3 py-2.5 font-semibold">Valor portal</th>
+                          <th className="text-right px-3 py-2.5 font-semibold">Valor sistema</th>
+                          <th className="text-center px-3 py-2.5 font-semibold">Portal / Sistema</th>
+                          <th className="text-center px-4 py-2.5 font-semibold">Resultado</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {conferenciaVisivel.map((r) => {
+                          const s = CONF[r.status] || CONF.ok
+                          return (
+                            <tr key={r.chave_acesso} className="border-b border-gray-50 hover:bg-gray-50">
+                              <td className="px-4 py-2 whitespace-nowrap">{dataBR(r.data_emissao)}</td>
+                              <td className="px-3 py-2">{r.numero}</td>
+                              <td className="px-3 py-2"><div className="font-medium text-gray-800">{r.emitente}</div></td>
+                              <td className="px-3 py-2 text-right whitespace-nowrap">{r.valor_portal != null ? brl(r.valor_portal) : '—'}</td>
+                              <td className="px-3 py-2 text-right whitespace-nowrap">{r.valor_sistema != null ? brl(r.valor_sistema) : '—'}</td>
+                              <td className="px-3 py-2 text-center text-xs text-gray-600">{r.situacao_portal || '—'} / {r.situacao_sistema || '—'}</td>
+                              <td className="px-4 py-2 text-center"><span className={`text-xs px-2 py-0.5 rounded-full border ${s.cor}`}>{s.label}</span></td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="text-xs text-gray-500">“Não está no portal” pode ocorrer quando o período consultado no portal (por data de autorização) não cobre o mês inteiro de emissão.</p>
+              </div>
+            )
+          )}
+
+          {aba === 'impostos' && (
+            <div className="card overflow-x-auto">
+              <p className="text-xs text-gray-500 px-4 pt-3">
+                Entradas com XML completo (itens, CFOP e impostos). ICMS destacado nas notas — o crédito efetivo depende do regime e da operação.
+              </p>
+              <table className="w-full text-sm mt-2">
+                <thead>
+                  <tr className="border-b border-gray-100 text-gray-700">
+                    <th className="text-left px-4 py-2.5 font-semibold">Competência</th>
+                    <th className="text-left px-3 py-2.5 font-semibold">CFOP</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">Notas</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">Mercadorias</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">BC ICMS</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">ICMS destacado</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">ICMS-ST</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">IPI</th>
+                    <th className="text-right px-3 py-2.5 font-semibold">PIS</th>
+                    <th className="text-right px-4 py-2.5 font-semibold">COFINS</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cfops.map((c) => (
+                    <tr key={`${c.competencia}-${c.cfop}`} className="border-b border-gray-50 hover:bg-gray-50">
+                      <td className="px-4 py-2">{fmtComp(c.competencia)}</td>
+                      <td className="px-3 py-2 font-medium">{c.cfop}</td>
+                      <td className="px-3 py-2 text-right">{c.notas}</td>
+                      <td className="px-3 py-2 text-right">{brl(c.valor_mercadorias)}</td>
+                      <td className="px-3 py-2 text-right">{brl(c.bc_icms)}</td>
+                      <td className="px-3 py-2 text-right font-medium">{brl(c.icms_destacado)}</td>
+                      <td className="px-3 py-2 text-right">{brl(c.icms_st)}</td>
+                      <td className="px-3 py-2 text-right">{brl(c.ipi)}</td>
+                      <td className="px-3 py-2 text-right">{brl(c.pis)}</td>
+                      <td className="px-4 py-2 text-right">{brl(c.cofins)}</td>
+                    </tr>
+                  ))}
+                  {!cfops.length && <tr><td colSpan={10} className="px-4 py-8 text-center text-gray-500">Ainda não há notas com XML completo nesta competência.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
       )}
     </div>
   )
