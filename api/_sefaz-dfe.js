@@ -814,5 +814,62 @@ export async function rotinaFiscal(admin) {
     }
     saida.push(item);
   }
-  return { ok: true, executado_em: new Date().toISOString(), clientes: saida };
+  let tarefasPortal = null;
+  try {
+    tarefasPortal = await gerarTarefasPortal(admin);
+  } catch (e) {
+    tarefasPortal = { erro: e.message };
+  }
+  return { ok: true, executado_em: new Date().toISOString(), clientes: saida, tarefasPortal };
+}
+
+// Dias 01 e 02 (horário da Bahia): cria, para cada cliente com certificado ativo, a tarefa
+// de baixar no portal NFENC os relatórios do mês anterior (emitente e destinatário).
+// O portal exige o código de verificação digitado por uma pessoa; o sistema prepara a tarefa
+// e, depois da importação dos CSV, faz a conferência sozinho.
+const MESES = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+export async function gerarTarefasPortal(admin, { forcar = false } = {}) {
+  const agoraBA = new Date(Date.now() - 3 * 3600 * 1000);
+  const dia = agoraBA.getUTCDate();
+  if (!forcar && dia > 2) return { gerado: false, motivo: 'fora dos dias 01 e 02' };
+  let ano = agoraBA.getUTCFullYear();
+  let mes = agoraBA.getUTCMonth() - 1; // mês anterior (0-11)
+  if (mes < 0) { mes = 11; ano -= 1; }
+  const mesRef = `${mes}_${ano}`;
+  const mm = String(mes + 1).padStart(2, '0');
+  const ultimoDia = new Date(Date.UTC(ano, mes + 1, 0)).getUTCDate();
+  const prazo = `${agoraBA.getUTCFullYear()}-${String(agoraBA.getUTCMonth() + 1).padStart(2, '0')}-02`;
+
+  const { data: certs, error } = await admin.from('certificados_clientes').select('cliente_id, cnpj').eq('status', 'ativo');
+  if (error) throw new Error('Erro lendo certificados: ' + error.message);
+  const ids = [...new Set((certs || []).map((c) => c.cliente_id))];
+  if (!ids.length) return { gerado: false, motivo: 'sem clientes' };
+  const { data: clientes } = await admin.from('clientes').select('id, nome').in('id', ids);
+  const { data: existentes } = await admin.from('tarefas').select('cliente_nome')
+    .eq('obr_id', 'portal_nfenc').eq('mes_ref', mesRef);
+  const ja = new Set((existentes || []).map((t) => t.cliente_nome));
+  const novas = [];
+  for (const c of clientes || []) {
+    if (ja.has(c.nome)) continue;
+    const cnpj = (certs.find((x) => x.cliente_id === c.id) || {}).cnpj || '';
+    novas.push({
+      descricao: `Portal SEFAZ-BA (NFENC) — baixar relatórios de notas DESTINADAS e EMITIDAS — ${c.nome} — ${MESES[mes]}/${ano}`,
+      cliente_nome: c.nome,
+      tipo: 'outro',
+      prazo,
+      prioridade: 'alta',
+      status: 'pendente',
+      gerada: true,
+      obr_id: 'portal_nfenc',
+      mes_ref: mesRef,
+      obs: `CNPJ ${cnpj}. Período de autorização: 01/${mm}/${ano} 00:00 até ${ultimoDia}/${mm}/${ano} 23:59. ` +
+        'Gerar Planilha nas duas consultas (primeiro destinatário, depois emitente) e importar os arquivos ' +
+        'rpt_cons_dest.csv e rpt_cons_emit.csv em Documentos Fiscais > Conferência com o portal.',
+    });
+  }
+  if (novas.length) {
+    const { error: e2 } = await admin.from('tarefas').insert(novas);
+    if (e2) throw new Error('Erro criando tarefas: ' + e2.message);
+  }
+  return { gerado: true, mesRef, criadas: novas.length };
 }

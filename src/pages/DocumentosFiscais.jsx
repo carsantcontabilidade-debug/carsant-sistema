@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { Loader2, Search, Download, RefreshCw, FileCode2, FileSpreadsheet } from 'lucide-react'
+import PortalSefaz from '../components/fiscal/PortalSefaz'
 
 // Documentos Fiscais (Fase 1 da automação fiscal): notas capturadas da SEFAZ
 // pela Distribuição DF-e, com filtros, resumo por competência, relatório por
@@ -149,7 +150,7 @@ export default function DocumentosFiscais() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-800">🧾 Documentos Fiscais</h1>
-          <p className="text-sm text-gray-500 mt-1">NF-e de entrada capturadas da SEFAZ (Ambiente Nacional) — captura automática 3x ao dia.</p>
+          <p className="text-sm text-gray-500 mt-1">NF-e de entrada capturadas da SEFAZ (Ambiente Nacional) — captura automática 3x ao dia — e relatórios do portal NFENC (SEFAZ-BA).</p>
         </div>
         <button onClick={capturarAgora} disabled={capturando || !clienteAtual}
           className="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
@@ -220,7 +221,7 @@ export default function DocumentosFiscais() {
       </div>
 
       <div className="flex items-center gap-2 border-b border-gray-200">
-        {[['notas', `Notas (${filtrados.length})`], ['cfop', 'Relatório por CFOP']].map(([id, label]) => (
+        {[['notas', `Notas de entrada (${filtrados.length})`], ['cfop', 'Relatório por CFOP'], ['saidas', 'Notas emitidas (portal)'], ['conferencia', 'Conferência com o portal']].map(([id, label]) => (
           <button key={id} onClick={() => setAba(id)}
             className={`px-4 py-2 text-sm font-medium border-b-2 -mb-px ${aba === id ? 'border-brand-600 text-brand-700' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
             {label}
@@ -234,7 +235,9 @@ export default function DocumentosFiscais() {
         )}
       </div>
 
-      {loading ? (
+      {(aba === 'saidas' || aba === 'conferencia') ? (
+        <PortalSefaz cliente={clienteAtual} competencia={competencia} modo={aba} onImportado={carregarDados} />
+      ) : loading ? (
         <div className="flex items-center justify-center h-40"><Loader2 className="w-8 h-8 animate-spin text-brand-600" /></div>
       ) : aba === 'notas' ? (
         <div className="card overflow-x-auto">
