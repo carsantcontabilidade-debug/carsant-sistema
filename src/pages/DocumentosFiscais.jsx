@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { lerCsvPortal, gerarXlsx, salvarComEscolha } from '../lib/fiscalArquivos'
+import { abrirDanfe } from '../lib/danfe'
 import {
   Loader2, Search, Download, RefreshCw, FileCode2, FileSpreadsheet, Upload, PackageOpen, Printer,
-  ArrowDownToLine, ArrowUpFromLine, ShieldCheck, AlertTriangle, CheckCircle2,
+  ArrowDownToLine, ArrowUpFromLine, ShieldCheck, AlertTriangle, CheckCircle2, Eye,
 } from 'lucide-react'
 
 // Documentos Fiscais: notas de entrada capturadas da SEFAZ (Distribuição DF-e), notas emitidas
@@ -356,6 +357,15 @@ export default function DocumentosFiscais() {
     w.document.close()
   }
 
+  async function verNota(doc) {
+    // abre a janela já (evita bloqueio de pop-up) e preenche quando o XML chegar
+    const janela = window.open('', '_blank')
+    if (janela) janela.document.write('<p style="font-family:Arial;padding:20px">Carregando a nota...</p>')
+    const { data, error } = await supabase.from('documentos_fiscais').select('xml').eq('id', doc.id).single()
+    if (error || !data?.xml) { janela?.close(); alert('XML não disponível.'); return }
+    try { janela?.document.open(); abrirDanfe(data.xml, janela) } catch (e) { janela?.close(); alert(e.message) }
+  }
+
   async function baixarXml(doc) {
     const { data, error } = await supabase.from('documentos_fiscais').select('xml').eq('id', doc.id).single()
     if (error || !data?.xml) { alert('XML não disponível.'); return }
@@ -563,7 +573,7 @@ export default function DocumentosFiscais() {
                     <th className="text-left px-3 py-2.5 font-semibold">Emitente</th>
                     <th className="text-right px-3 py-2.5 font-semibold">Valor</th>
                     <th className="text-center px-3 py-2.5 font-semibold">Situação</th>
-                    <th className="text-center px-3 py-2.5 font-semibold">XML</th>
+                    <th className="text-center px-3 py-2.5 font-semibold">Nota</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -579,7 +589,13 @@ export default function DocumentosFiscais() {
                         </td>
                         <td className={`px-3 py-2 text-right whitespace-nowrap ${d.situacao_nfe === '3' ? 'line-through text-gray-400' : ''}`}>{brl(d.valor_total)}</td>
                         <td className="px-3 py-2 text-center"><span className={`text-xs px-2 py-0.5 rounded-full border ${s.cor}`}>{s.label}</span></td>
-                        <td className="px-3 py-2 text-center">
+                        <td className="px-3 py-2 text-center whitespace-nowrap">
+                          {d.situacao_xml === 'completo' && (
+                            <button onClick={() => verNota(d)} title="Visualizar a nota (DANFE) — imprimir ou salvar em PDF"
+                              className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100 mr-1">
+                              <Eye className="w-3 h-3" /> Ver
+                            </button>
+                          )}
                           <button onClick={() => baixarXml(d)} title={d.situacao_xml === 'completo' ? 'Baixar XML completo' : 'Baixar resumo (XML completo ainda não disponível)'}
                             className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border ${d.situacao_xml === 'completo' ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-amber-50 text-amber-700 border-amber-200'}`}>
                             {d.situacao_xml === 'completo' ? <FileCode2 className="w-3 h-3" /> : <Download className="w-3 h-3" />}
