@@ -130,7 +130,10 @@ export function carregarCertificado(cnpj) {
   return { cert, key };
 }
 
-function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU }) {
+function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU, nsuEspecifico }) {
+  const filtro = nsuEspecifico
+    ? `<consNSU><NSU>${nsuEspecifico}</NSU></consNSU>`
+    : `<distNSU><ultNSU>${ultNSU}</ultNSU></distNSU>`;
   return (
     '<?xml version="1.0" encoding="utf-8"?>' +
     '<soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">' +
@@ -141,7 +144,7 @@ function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU }) {
     `<tpAmb>${tpAmb}</tpAmb>` +
     `<cUFAutor>${cUFAutor}</cUFAutor>` +
     `<CNPJ>${cnpj}</CNPJ>` +
-    `<distNSU><ultNSU>${ultNSU}</ultNSU></distNSU>` +
+    filtro +
     '</distDFeInt>' +
     '</nfeDadosMsg>' +
     '</nfeDistDFeInteresse>' +
@@ -187,6 +190,7 @@ export async function consultarDistDFe({
   ultNSU = '000000000000000',
   cUFAutor = '29',
   incluirDocumentos = false,
+  nsuEspecifico = null,
 }) {
   const cnpjLimpo = String(cnpj || '').replace(/\D/g, '');
   const { cert, key } = carregarCertificado(cnpjLimpo);
@@ -204,6 +208,7 @@ export async function consultarDistDFe({
     cUFAutor,
     cnpj: cnpjLimpo,
     ultNSU: String(ultNSU).padStart(15, '0'),
+    nsuEspecifico: nsuEspecifico ? String(nsuEspecifico).padStart(15, '0') : null,
   });
 
   let resp;
@@ -466,7 +471,15 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
       const r = await consultarDistDFe({ cnpj: cnpjLimpo, ambiente: amb, ultNSU, incluirDocumentos: true });
       ultimo = r;
       resumo.lotes++;
-      if (r.cStat !== '138') break; // 137 = nada novo; outros = erro/rejeição
+      if (r.cStat !== '138') {
+        // 137 = nada novo; 656 = consumo indevido. A SEFAZ informa o ultNSU a usar:
+        // grava se for maior que o atual, para a próxima execução continuar dele.
+        if (amb === 'producao' && r.ultNSU && Number(r.ultNSU) > Number(ultNSU)) {
+          ultNSU = r.ultNSU;
+          await admin.from('certificados_clientes').update({ ult_nsu: ultNSU }).eq('id', certRow.id);
+        }
+        break;
+      }
 
       // Interpreta o lote inteiro e grava de uma vez (mais rápido)
       const docs = [];
@@ -509,7 +522,7 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
       ultNSU: ultimo?.ultNSU,
       maxNSU: ultimo?.maxNSU,
       ...resumo,
-      ha_mais: !!(ultimo?.ultNSU && ultimo?.maxNSU && ultimo.ultNSU !== ultimo.maxNSU),
+      ha_mais: ultimo?.cStat === '138' && Number(ultimo?.maxNSU || 0) > Number(ultimo?.ultNSU || 0),
     };
   } catch (err) {
     await admin.from('captura_logs').insert({
@@ -521,4 +534,63 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
     });
     throw err;
   }
+}
+
+
+// Recupera documentos de NSUs específicos (lacunas), um por consulta (consNSU).
+// Para antes do limite de tempo e devolve o próximo NSU a consultar.
+export async function recuperarLacuna(admin, { cnpj, de, ate }) {
+  const cnpjLimpo = String(cnpj).replace(/\D/g, '');
+  const { data: certRow, error } = await admin
+    .from('certificados_clientes')
+    .select('id, cliente_id, status')
+    .eq('cnpj', cnpjLimpo)
+    .maybeSingle();
+  if (error || !certRow) throw new Error('Certificado não encontrado para o CNPJ ' + cnpjLimpo);
+
+  const inicio = Date.now();
+  const resumo = { consultados: 0, documentos: 0, resumos: 0, completos: 0, eventos: 0, ignorados: 0, mantidos: 0, sem_documento: [] };
+  let nsu = Number(de);
+  const fim = Number(ate);
+  let ultimoCStat = null;
+  let ultimoMotivo = null;
+  while (nsu <= fim && Date.now() - inicio < LIMITE_TEMPO_MS) {
+    const r = await consultarDistDFe({ cnpj: cnpjLimpo, ambiente: 'producao', nsuEspecifico: nsu, incluirDocumentos: true });
+    resumo.consultados++;
+    ultimoCStat = r.cStat;
+    ultimoMotivo = r.xMotivo;
+    if (r.cStat === '138') {
+      const docs = [];
+      const eventos = [];
+      for (const d of r.documentos) {
+        const xml = descompactar(d.conteudo);
+        const it = interpretarDocumento({ nsu: d.nsu, schema: d.schema, xml, cnpjCliente: cnpjLimpo });
+        if (it.tipo === 'documento') docs.push(it.registro);
+        else if (it.tipo === 'evento') eventos.push(it.registro);
+        else resumo.ignorados++;
+      }
+      await gravarLote(admin, certRow.cliente_id, docs, eventos, resumo);
+    } else if (r.cStat === '137' || r.cStat === '632') {
+      resumo.sem_documento.push(String(nsu));
+    } else {
+      break; // rejeição (ex.: 656) — para e informa
+    }
+    nsu++;
+  }
+
+  const concluida = nsu > fim;
+  await admin.from('captura_logs').insert({
+    cliente_id: certRow.cliente_id,
+    status: ['137', '138', '632'].includes(ultimoCStat) ? 'sucesso' : 'erro',
+    documentos_novos: resumo.documentos + resumo.eventos,
+    ambiente: 'producao',
+    cstat: concluida ? 'LACUNA_OK' : ultimoCStat,
+    xmotivo: ultimoMotivo,
+    ult_nsu: String(nsu - 1).padStart(15, '0'),
+    mensagem_erro: concluida
+      ? `Lacuna ${de}-${ate} recuperada`
+      : `Lacuna ${de}-${ate}: continuar do NSU ${String(nsu).padStart(15, '0')}`,
+  });
+
+  return { ok: true, de, ate, concluida, proximo_nsu: concluida ? null : String(nsu).padStart(15, '0'), cStat: ultimoCStat, xMotivo: ultimoMotivo, ...resumo };
 }
