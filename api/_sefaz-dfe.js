@@ -15,6 +15,7 @@ import https from 'https';
 import tls from 'tls';
 import http from 'http';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import { ICP_BRASIL_CA } from './_icp-brasil-ca.js';
 
 // Raízes padrão do Node + cadeia ICP-Brasil (a SEFAZ usa certificados ICP-Brasil)
@@ -258,4 +259,254 @@ export async function consultarDistDFe({
     trecho_erro: resp.status === 200 ? undefined : resp.texto.slice(0, 600),
     diagnostico_cadeia: diagnosticoCadeia,
   };
+}
+
+// =====================================================================
+// CAPTURA COMPLETA: consulta lotes, descompacta, grava no Supabase,
+// atualiza o NSU e registra o log. Usa o cliente "admin" (service role).
+// =====================================================================
+
+
+const MAX_LOTES_POR_EXECUCAO = 5; // cada lote traz até 50 documentos
+
+function descompactar(base64) {
+  return zlib.gunzipSync(Buffer.from(base64, 'base64')).toString('utf8');
+}
+
+function dadosDaChave(chave) {
+  // cUF(2) AAMM(4) CNPJ(14) mod(2) serie(3) nNF(9) tpEmis(1) cNF(8) DV(1)
+  return {
+    modelo: chave.slice(20, 22),
+    serie: String(Number(chave.slice(22, 25))),
+    numero: String(Number(chave.slice(25, 34))),
+    cnpjEmitente: chave.slice(6, 20),
+  };
+}
+
+function competenciaDe(dataIso) {
+  return dataIso ? String(dataIso).slice(0, 7) : null;
+}
+
+function numeroOuNull(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Converte um docZip em registro de documento ou de evento
+export function interpretarDocumento({ nsu, schema, xml, cnpjCliente }) {
+  const s = String(schema || '');
+  if (s.startsWith('resNFe')) {
+    const chave = tagXml(xml, 'chNFe');
+    const k = dadosDaChave(chave);
+    return {
+      tipo: 'documento',
+      registro: {
+        tipo_documento: k.modelo === '65' ? 'NFCe' : 'NFe',
+        chave_acesso: chave,
+        numero: k.numero,
+        serie: k.serie,
+        cnpj_emitente: tagXml(xml, 'CNPJ') || tagXml(xml, 'CPF') || k.cnpjEmitente,
+        nome_emitente: tagXml(xml, 'xNome'),
+        cnpj_destinatario: cnpjCliente,
+        data_emissao: tagXml(xml, 'dhEmi'),
+        valor_total: numeroOuNull(tagXml(xml, 'vNF')),
+        competencia: competenciaDe(tagXml(xml, 'dhEmi')),
+        tipo_operacao: tagXml(xml, 'tpNF'),
+        situacao_nfe: tagXml(xml, 'cSitNFe'),
+        protocolo: tagXml(xml, 'nProt'),
+        situacao_xml: 'resumo',
+        nsu,
+        schema_xml: s,
+        xml,
+      },
+    };
+  }
+  if (s.startsWith('procNFe')) {
+    const chave = (xml.match(/Id="NFe(\d{44})"/) || [])[1] || tagXml(xml, 'chNFe');
+    const k = dadosDaChave(chave);
+    const emit = tagXml(xml, 'emit') || '';
+    const dest = tagXml(xml, 'dest') || '';
+    const ide = tagXml(xml, 'ide') || '';
+    const icmsTot = tagXml(xml, 'ICMSTot') || '';
+    return {
+      tipo: 'documento',
+      registro: {
+        tipo_documento: k.modelo === '65' ? 'NFCe' : 'NFe',
+        chave_acesso: chave,
+        numero: tagXml(ide, 'nNF') || k.numero,
+        serie: tagXml(ide, 'serie') || k.serie,
+        cnpj_emitente: tagXml(emit, 'CNPJ') || tagXml(emit, 'CPF') || k.cnpjEmitente,
+        nome_emitente: tagXml(emit, 'xNome'),
+        cnpj_destinatario: tagXml(dest, 'CNPJ') || tagXml(dest, 'CPF') || cnpjCliente,
+        data_emissao: tagXml(ide, 'dhEmi') || tagXml(ide, 'dEmi'),
+        valor_total: numeroOuNull(tagXml(icmsTot, 'vNF')),
+        competencia: competenciaDe(tagXml(ide, 'dhEmi') || tagXml(ide, 'dEmi')),
+        tipo_operacao: tagXml(ide, 'tpNF'),
+        situacao_nfe: '1',
+        protocolo: tagXml(xml, 'nProt'),
+        situacao_xml: 'completo',
+        nsu,
+        schema_xml: s,
+        xml,
+      },
+    };
+  }
+  if (s.startsWith('resEvento') || s.startsWith('procEventoNFe')) {
+    return {
+      tipo: 'evento',
+      registro: {
+        chave_acesso: tagXml(xml, 'chNFe'),
+        tipo_evento: tagXml(xml, 'tpEvento'),
+        descricao: tagXml(xml, 'xEvento') || tagXml(xml, 'descEvento'),
+        sequencia: tagXml(xml, 'nSeqEvento') || '1',
+        data_evento: tagXml(xml, 'dhEvento') || tagXml(xml, 'dhRecbto'),
+        nsu,
+        xml,
+      },
+    };
+  }
+  return { tipo: 'ignorado', schema: s };
+}
+
+async function gravarDocumento(admin, clienteId, reg) {
+  // Não rebaixa um XML completo para resumo
+  if (reg.situacao_xml === 'resumo') {
+    const { data: existente } = await admin
+      .from('documentos_fiscais')
+      .select('id, situacao_xml')
+      .eq('cliente_id', clienteId)
+      .eq('chave_acesso', reg.chave_acesso)
+      .maybeSingle();
+    if (existente?.situacao_xml === 'completo') return 'mantido';
+  }
+  const { error } = await admin
+    .from('documentos_fiscais')
+    .upsert(
+      { ...reg, cliente_id: clienteId, status_captura: 'capturado', atualizado_em: new Date().toISOString() },
+      { onConflict: 'cliente_id,chave_acesso' },
+    );
+  if (error) throw new Error('Erro ao gravar documento: ' + error.message);
+  return 'gravado';
+}
+
+async function gravarEvento(admin, clienteId, reg) {
+  const { error } = await admin
+    .from('eventos_fiscais')
+    .upsert({ ...reg, cliente_id: clienteId }, { onConflict: 'cliente_id,chave_acesso,tipo_evento,sequencia' });
+  if (error) throw new Error('Erro ao gravar evento: ' + error.message);
+  // Cancelamento (110111): marca a nota como cancelada
+  if (reg.tipo_evento === '110111') {
+    await admin
+      .from('documentos_fiscais')
+      .update({ situacao_nfe: '3', atualizado_em: new Date().toISOString() })
+      .eq('cliente_id', clienteId)
+      .eq('chave_acesso', reg.chave_acesso);
+  }
+}
+
+// Captura os documentos de UM certificado cadastrado em certificados_clientes.
+// Em homologação não altera o NSU guardado (que é o de produção).
+export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
+  const cnpjLimpo = String(cnpj).replace(/\D/g, '');
+  const amb = ambiente === 'homologacao' ? 'homologacao' : 'producao';
+
+  const { data: certRow, error: errCert } = await admin
+    .from('certificados_clientes')
+    .select('id, cliente_id, cnpj, ult_nsu, status')
+    .eq('cnpj', cnpjLimpo)
+    .maybeSingle();
+  if (errCert) throw new Error('Erro lendo certificados_clientes: ' + errCert.message);
+  if (!certRow) throw new Error(`CNPJ ${cnpjLimpo} não cadastrado em certificados_clientes`);
+  if (certRow.status !== 'ativo') throw new Error(`Certificado do CNPJ ${cnpjLimpo} não está ativo`);
+
+  // Regra da SEFAZ: depois de "nenhum documento" (137) esperar 1 hora
+  if (amb === 'producao') {
+    const umaHoraAtras = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const { data: ult } = await admin
+      .from('captura_logs')
+      .select('executado_em, cstat')
+      .eq('cliente_id', certRow.cliente_id)
+      .eq('ambiente', 'producao')
+      .gte('executado_em', umaHoraAtras)
+      .in('cstat', ['137', '656'])
+      .order('executado_em', { ascending: false })
+      .limit(1);
+    if (ult && ult.length) {
+      return {
+        ok: true,
+        aguardando: true,
+        mensagem: 'A SEFAZ pede 1 hora de intervalo após "nenhum documento". Tente depois de ' +
+          new Date(new Date(ult[0].executado_em).getTime() + 3600000).toLocaleTimeString('pt-BR', { timeZone: 'America/Bahia' }),
+      };
+    }
+  }
+
+  let ultNSU = amb === 'producao' ? (certRow.ult_nsu || '000000000000000') : '000000000000000';
+  const resumo = { lotes: 0, documentos: 0, resumos: 0, completos: 0, eventos: 0, ignorados: 0, mantidos: 0 };
+  let ultimo = null;
+
+  try {
+    for (let i = 0; i < MAX_LOTES_POR_EXECUCAO; i++) {
+      const r = await consultarDistDFe({ cnpj: cnpjLimpo, ambiente: amb, ultNSU, incluirDocumentos: true });
+      ultimo = r;
+      resumo.lotes++;
+      if (r.cStat !== '138') break; // 137 = nada novo; outros = erro/rejeição
+
+      for (const d of r.documentos) {
+        const xml = descompactar(d.conteudo);
+        const it = interpretarDocumento({ nsu: d.nsu, schema: d.schema, xml, cnpjCliente: cnpjLimpo });
+        if (it.tipo === 'documento') {
+          const st = await gravarDocumento(admin, certRow.cliente_id, it.registro);
+          resumo.documentos++;
+          if (st === 'mantido') resumo.mantidos++;
+          else if (it.registro.situacao_xml === 'completo') resumo.completos++;
+          else resumo.resumos++;
+        } else if (it.tipo === 'evento') {
+          await gravarEvento(admin, certRow.cliente_id, it.registro);
+          resumo.eventos++;
+        } else {
+          resumo.ignorados++;
+        }
+      }
+
+      ultNSU = r.ultNSU || ultNSU;
+      if (amb === 'producao') {
+        await admin.from('certificados_clientes').update({ ult_nsu: ultNSU }).eq('id', certRow.id);
+      }
+      if (r.ultNSU && r.maxNSU && r.ultNSU === r.maxNSU) break; // fila esvaziada
+    }
+
+    await admin.from('captura_logs').insert({
+      cliente_id: certRow.cliente_id,
+      status: ultimo && ['137', '138'].includes(ultimo.cStat) ? 'sucesso' : 'erro',
+      documentos_novos: resumo.documentos + resumo.eventos,
+      ambiente: amb,
+      cstat: ultimo?.cStat,
+      xmotivo: ultimo?.xMotivo,
+      ult_nsu: ultimo?.ultNSU,
+      max_nsu: ultimo?.maxNSU,
+      mensagem_erro: ultimo && !['137', '138'].includes(ultimo.cStat) ? ultimo.xMotivo : null,
+    });
+
+    return {
+      ok: true,
+      ambiente: amb,
+      cnpj: cnpjLimpo,
+      cStat: ultimo?.cStat,
+      xMotivo: ultimo?.xMotivo,
+      ultNSU: ultimo?.ultNSU,
+      maxNSU: ultimo?.maxNSU,
+      ...resumo,
+      ha_mais: !!(ultimo?.ultNSU && ultimo?.maxNSU && ultimo.ultNSU !== ultimo.maxNSU),
+    };
+  } catch (err) {
+    await admin.from('captura_logs').insert({
+      cliente_id: certRow.cliente_id,
+      status: 'erro',
+      documentos_novos: resumo.documentos + resumo.eventos,
+      ambiente: amb,
+      mensagem_erro: String(err.message || err).slice(0, 500),
+    });
+    throw err;
+  }
 }
