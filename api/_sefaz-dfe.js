@@ -16,6 +16,7 @@ import tls from 'tls';
 import http from 'http';
 import crypto from 'crypto';
 import zlib from 'zlib';
+import { SignedXml } from 'xml-crypto';
 import { ICP_BRASIL_CA } from './_icp-brasil-ca.js';
 
 // Raízes padrão do Node + cadeia ICP-Brasil (a SEFAZ usa certificados ICP-Brasil)
@@ -593,4 +594,156 @@ export async function recuperarLacuna(admin, { cnpj, de, ate }) {
   });
 
   return { ok: true, de, ate, concluida, proximo_nsu: concluida ? null : String(nsu).padStart(15, '0'), cStat: ultimoCStat, xMotivo: ultimoMotivo, ...resumo };
+}
+
+
+// =====================================================================
+// MANIFESTAÇÃO DO DESTINATÁRIO — CIÊNCIA DA OPERAÇÃO (evento 210210)
+// Registra na SEFAZ, em nome do cliente, que ele tomou ciência da nota.
+// Libera o download do XML completo. NÃO pode ser cancelada.
+// Só é enviada para as chaves informadas explicitamente (máx. 20 por lote).
+// =====================================================================
+
+export const URLS_EVENTO = {
+  homologacao: 'https://hom1.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx',
+  producao: 'https://www.nfe.fazenda.gov.br/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx',
+};
+
+function dataHoraBahia() {
+  // Bahia não tem horário de verão: UTC-03:00
+  const d = new Date(Date.now() - 3 * 3600 * 1000);
+  return d.toISOString().slice(0, 19) + '-03:00';
+}
+
+export function montarEventoCiencia({ chave, cnpj, tpAmb, dhEvento }) {
+  const id = `ID210210${chave}01`;
+  const xml =
+    `<evento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">` +
+    `<infEvento Id="${id}">` +
+    `<cOrgao>91</cOrgao>` +
+    `<tpAmb>${tpAmb}</tpAmb>` +
+    `<CNPJ>${cnpj}</CNPJ>` +
+    `<chNFe>${chave}</chNFe>` +
+    `<dhEvento>${dhEvento}</dhEvento>` +
+    `<tpEvento>210210</tpEvento>` +
+    `<nSeqEvento>1</nSeqEvento>` +
+    `<verEvento>1.00</verEvento>` +
+    `<detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento>` +
+    `</infEvento>` +
+    `</evento>`;
+  return { id, xml };
+}
+
+export function assinarEvento(eventoXml, id, { cert, key }) {
+  const sig = new SignedXml({
+    privateKey: key,
+    publicCert: cert,
+    canonicalizationAlgorithm: 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
+    signatureAlgorithm: 'http://www.w3.org/2000/09/xmldsig#rsa-sha1',
+  });
+  sig.addReference({
+    xpath: `//*[@Id='${id}']`,
+    uri: `#${id}`,
+    digestAlgorithm: 'http://www.w3.org/2000/09/xmldsig#sha1',
+    transforms: [
+      'http://www.w3.org/2000/09/xmldsig#enveloped-signature',
+      'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
+    ],
+  });
+  sig.computeSignature(eventoXml, {
+    location: { reference: `//*[@Id='${id}']`, action: 'after' },
+  });
+  return sig.getSignedXml();
+}
+
+export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'producao' }) {
+  const cnpjLimpo = String(cnpj).replace(/\D/g, '');
+  const lista = [...new Set((chaves || []).map((c) => String(c).replace(/\D/g, '')))].filter((c) => c.length === 44);
+  if (!lista.length) throw new Error('Informe ao menos uma chave de acesso válida (44 dígitos).');
+  if (lista.length > 20) throw new Error('Máximo de 20 chaves por envio.');
+
+  const { data: certRow } = await admin
+    .from('certificados_clientes').select('cliente_id').eq('cnpj', cnpjLimpo).maybeSingle();
+  if (!certRow) throw new Error('Certificado não cadastrado para o CNPJ ' + cnpjLimpo);
+
+  const { cert, key } = carregarCertificado(cnpjLimpo);
+  if (!cert || !key) throw new Error('Certificado não configurado na Vercel para ' + cnpjLimpo);
+
+  const amb = ambiente === 'homologacao' ? 'homologacao' : 'producao';
+  const tpAmb = amb === 'producao' ? '1' : '2';
+  const dhEvento = dataHoraBahia();
+
+  const eventosAssinados = lista.map((chave) => {
+    const { id, xml } = montarEventoCiencia({ chave, cnpj: cnpjLimpo, tpAmb, dhEvento });
+    return assinarEvento(xml, id, { cert, key });
+  });
+
+  const envEvento =
+    `<envEvento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">` +
+    `<idLote>${Date.now().toString().slice(-15)}</idLote>` +
+    eventosAssinados.join('') +
+    `</envEvento>`;
+
+  const envelope =
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    '<soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">' +
+    '<soap12:Body>' +
+    '<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">' +
+    envEvento +
+    '</nfeDadosMsg>' +
+    '</soap12:Body>' +
+    '</soap12:Envelope>';
+
+  const agent = new https.Agent({ cert, key, ca: [...CA_CONFIAVEIS, ...CA_EXTRAS], keepAlive: false });
+  let resp;
+  try {
+    resp = await postSoap(URLS_EVENTO[amb], envelope, agent);
+  } catch (err) {
+    const e = new Error(err.message);
+    e.etapa = 'conexao_evento';
+    e.code = err.code;
+    throw e;
+  }
+
+  // Resultado por nota
+  const resultados = [];
+  const re = /<(?:\w+:)?retEvento[^>]*>([\s\S]*?)<\/(?:\w+:)?retEvento>/g;
+  let m;
+  while ((m = re.exec(resp.texto))) {
+    const bloco = m[1];
+    resultados.push({
+      chave: tagXml(bloco, 'chNFe'),
+      cStat: tagXml(bloco, 'cStat'),
+      xMotivo: tagXml(bloco, 'xMotivo'),
+      protocolo: tagXml(bloco, 'nProt'),
+    });
+  }
+
+  // Registra as ciências aceitas (135/136) e as já existentes (573 = duplicidade)
+  const aceitos = resultados.filter((r) => ['135', '136', '573'].includes(r.cStat) && r.chave);
+  if (aceitos.length && amb === 'producao') {
+    await admin.from('eventos_fiscais').upsert(
+      aceitos.map((r) => ({
+        cliente_id: certRow.cliente_id,
+        chave_acesso: r.chave,
+        tipo_evento: '210210',
+        descricao: 'Ciencia da Operacao (enviada pelo sistema CARSANT)',
+        sequencia: '1',
+        data_evento: dhEvento,
+        nsu: null,
+        xml: r.protocolo ? `protocolo ${r.protocolo}` : null,
+      })),
+      { onConflict: 'cliente_id,chave_acesso,tipo_evento,sequencia' },
+    );
+  }
+
+  return {
+    ok: resp.status === 200,
+    ambiente: amb,
+    http: resp.status,
+    cStatLote: tagXml(resp.texto, 'cStat'),
+    xMotivoLote: tagXml(resp.texto, 'xMotivo'),
+    resultados,
+    trecho_erro: resp.status === 200 ? undefined : resp.texto.slice(0, 600),
+  };
 }

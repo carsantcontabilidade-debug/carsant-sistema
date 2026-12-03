@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { consultarNfseServicoPrestado, consultarNfsePorFaixa } from './_webiss-nfse.js';
 import { buscarPerfil, ERRO_VERIFICAR_PERMISSAO } from './_perfil.js';
-import { consultarDistDFe, capturarCliente, recuperarLacuna } from './_sefaz-dfe.js';
+import { consultarDistDFe, capturarCliente, recuperarLacuna, manifestarCiencia } from './_sefaz-dfe.js';
 
 // Consulta NFS-e já emitidas pela CARSANT no WebISS. Só um gestor
 // autenticado pode chamar. Mesmo padrão de auth de api/nfse-emitir.js.
@@ -46,6 +46,20 @@ export default async function handler(req, res) {
       return res.status(200).json(r);
     } catch (e) {
       return res.status(502).json({ ok: false, etapa: e.etapa || 'geral', erro: e.message, code: e.code, diagnostico: e.diagnostico });
+    }
+  }
+
+  // Manifestação: Ciência da Operação (somente para as chaves informadas)
+  if (req.body?.tipo === 'sefaz-ciencia') {
+    try {
+      const r = await manifestarCiencia(admin, {
+        cnpj: req.body.cnpj,
+        chaves: req.body.chaves,
+        ambiente: req.body.ambiente === 'homologacao' ? 'homologacao' : 'producao',
+      });
+      return res.status(200).json(r);
+    } catch (e) {
+      return res.status(502).json({ ok: false, etapa: e.etapa || 'ciencia', erro: e.message, code: e.code });
     }
   }
 
