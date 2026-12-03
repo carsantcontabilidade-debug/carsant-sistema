@@ -59,7 +59,7 @@ export default async function handler(req, res) {
       });
       return res.status(200).json(r);
     } catch (e) {
-      return res.status(502).json({ ok: false, etapa: e.etapa || 'ciencia', erro: e.message, code: e.code });
+      return res.status(502).json({ ok: false, etapa: e.etapa || 'ciencia', erro: e.message, code: e.code, diagnostico: e.diagnostico });
     }
   }
 

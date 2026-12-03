@@ -183,6 +183,37 @@ function postSoap(url, envelope, agent) {
   });
 }
 
+// POST SOAP com mTLS. Se a SEFAZ não enviar a cadeia completa, descobre a AC
+// emissora pelo AIA, valida até uma raiz confiável e tenta de novo.
+async function postSoapSeguro(url, envelope, { cert, key }) {
+  const novoAgent = () => new https.Agent({ cert, key, ca: [...CA_CONFIAVEIS, ...CA_EXTRAS], keepAlive: false });
+  const errosCadeia = ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'];
+  try {
+    return { resp: await postSoap(url, envelope, novoAgent()) };
+  } catch (err) {
+    if (!errosCadeia.includes(err.code)) {
+      const e = new Error(err.message);
+      e.etapa = 'conexao_tls';
+      e.code = err.code;
+      throw e;
+    }
+    const host = new URL(url).hostname;
+    const diagnostico = { cadeia_servidor: [], acs_baixadas: [] };
+    try {
+      diagnostico.cadeia_servidor = await lerCadeiaServidor(host, cert, key);
+      const ultimo = diagnostico.cadeia_servidor[diagnostico.cadeia_servidor.length - 1];
+      if (ultimo?.aia) diagnostico.acs_baixadas = await completarCadeia(ultimo.aia);
+      return { resp: await postSoap(url, envelope, novoAgent()), diagnostico };
+    } catch (err2) {
+      const e = new Error(err2.message);
+      e.etapa = 'conexao_tls_cadeia';
+      e.code = err2.code;
+      e.diagnostico = diagnostico;
+      throw e;
+    }
+  }
+}
+
 // Consulta um lote de documentos por último NSU.
 // NÃO grava nada: devolve só o resumo e os docZip (base64+gzip) do lote.
 export async function consultarDistDFe({
@@ -202,8 +233,6 @@ export async function consultarDistDFe({
   }
 
   const amb = ambiente === 'producao' ? 'producao' : 'homologacao';
-  const novoAgent = () => new https.Agent({ cert, key, ca: [...CA_CONFIAVEIS, ...CA_EXTRAS], keepAlive: false });
-  let agent = novoAgent();
   const envelope = montarEnvelope({
     tpAmb: amb === 'producao' ? '1' : '2',
     cUFAutor,
@@ -212,35 +241,7 @@ export async function consultarDistDFe({
     nsuEspecifico: nsuEspecifico ? String(nsuEspecifico).padStart(15, '0') : null,
   });
 
-  let resp;
-  let diagnosticoCadeia;
-  try {
-    resp = await postSoap(URLS_DISTDFE[amb], envelope, agent);
-  } catch (err) {
-    const errosCadeia = ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'];
-    if (!errosCadeia.includes(err.code)) {
-      const e = new Error(err.message);
-      e.etapa = 'conexao_tls';
-      e.code = err.code;
-      throw e;
-    }
-    // Cadeia incompleta: descobre o emissor pelo AIA e tenta de novo
-    const host = new URL(URLS_DISTDFE[amb]).hostname;
-    diagnosticoCadeia = { cadeia_servidor: [], acs_baixadas: [] };
-    try {
-      diagnosticoCadeia.cadeia_servidor = await lerCadeiaServidor(host, cert, key);
-      const ultimo = diagnosticoCadeia.cadeia_servidor[diagnosticoCadeia.cadeia_servidor.length - 1];
-      if (ultimo?.aia) diagnosticoCadeia.acs_baixadas = await completarCadeia(ultimo.aia);
-      agent = novoAgent();
-      resp = await postSoap(URLS_DISTDFE[amb], envelope, agent);
-    } catch (err2) {
-      const e = new Error(err2.message);
-      e.etapa = 'conexao_tls_cadeia';
-      e.code = err2.code;
-      e.diagnostico = diagnosticoCadeia;
-      throw e;
-    }
-  }
+  const { resp, diagnostico: diagnosticoCadeia } = await postSoapSeguro(URLS_DISTDFE[amb], envelope, { cert, key });
 
   const docs = [];
   const re = /<(?:\w+:)?docZip([^>]*)>([^<]*)<\/(?:\w+:)?docZip>/g;
@@ -694,16 +695,7 @@ export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'produ
     '</soap12:Body>' +
     '</soap12:Envelope>';
 
-  const agent = new https.Agent({ cert, key, ca: [...CA_CONFIAVEIS, ...CA_EXTRAS], keepAlive: false });
-  let resp;
-  try {
-    resp = await postSoap(URLS_EVENTO[amb], envelope, agent);
-  } catch (err) {
-    const e = new Error(err.message);
-    e.etapa = 'conexao_evento';
-    e.code = err.code;
-    throw e;
-  }
+  const { resp } = await postSoapSeguro(URLS_EVENTO[amb], envelope, { cert, key });
 
   // Resultado por nota
   const resultados = [];
