@@ -13,10 +13,92 @@
 
 import https from 'https';
 import tls from 'tls';
+import http from 'http';
+import crypto from 'crypto';
 import { ICP_BRASIL_CA } from './_icp-brasil-ca.js';
 
 // Raízes padrão do Node + cadeia ICP-Brasil (a SEFAZ usa certificados ICP-Brasil)
 const CA_CONFIAVEIS = [...tls.rootCertificates, ICP_BRASIL_CA];
+
+// ACs intermediárias obtidas pelo endereço oficial (AIA) do próprio certificado
+// do servidor, quando a SEFAZ não envia a cadeia completa. Ficam em memória.
+// Segurança: só são aceitas se encadearem até uma raiz confiável (o Node valida).
+const CA_EXTRAS = [];
+
+function derParaPem(der) {
+  const b64 = der.toString('base64').match(/.{1,64}/g).join('\n');
+  return `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----`;
+}
+
+function baixar(url) {
+  return new Promise((resolve, reject) => {
+    const mod = url.startsWith('https') ? https : http;
+    const req = mod.get(url, { timeout: 15000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return baixar(new URL(res.headers.location, url).toString()).then(resolve, reject);
+      }
+      const partes = [];
+      res.on('data', (c) => partes.push(c));
+      res.on('end', () => resolve(Buffer.concat(partes)));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout ao baixar ' + url)));
+    req.on('error', reject);
+  });
+}
+
+function aiaDe(textoInfoAccess) {
+  const m = String(textoInfoAccess || '').match(/CA Issuers - URI:(\S+)/);
+  return m ? m[1] : null;
+}
+
+// Conecta sem validar SÓ para ler a cadeia que o servidor apresenta
+// (nenhum dado é enviado nesta conexão).
+function lerCadeiaServidor(host, cert, key) {
+  return new Promise((resolve, reject) => {
+    const s = tls.connect({ host, port: 443, servername: host, cert, key, rejectUnauthorized: false }, () => {
+      const cadeia = [];
+      let c = s.getPeerCertificate(true);
+      const vistos = new Set();
+      while (c && c.raw && !vistos.has(c.fingerprint256)) {
+        vistos.add(c.fingerprint256);
+        cadeia.push({
+          titular: c.subject?.CN || null,
+          emissor: c.issuer?.CN || null,
+          validoAte: c.valid_to,
+          aia: c.infoAccess?.['CA Issuers - URI']?.[0] || null,
+        });
+        c = c.issuerCertificate;
+      }
+      s.end();
+      resolve(cadeia);
+    });
+    s.setTimeout(15000, () => s.destroy(new Error('timeout lendo cadeia')));
+    s.on('error', reject);
+  });
+}
+
+// Completa a cadeia baixando as ACs pelo AIA (até 4 níveis).
+async function completarCadeia(urlInicial) {
+  const baixadas = [];
+  let url = urlInicial;
+  for (let i = 0; i < 4 && url; i++) {
+    const der = await baixar(url);
+    let x;
+    try {
+      x = new crypto.X509Certificate(der);
+    } catch {
+      baixadas.push({ url, erro: 'arquivo não é um certificado DER' });
+      break;
+    }
+    const pem = derParaPem(der);
+    if (!CA_EXTRAS.includes(pem)) CA_EXTRAS.push(pem);
+    baixadas.push({ url, titular: x.subject.split('\n').find((l) => l.startsWith('CN='))?.slice(3) || x.subject });
+    if (x.subject === x.issuer) break; // chegou numa raiz
+    url = aiaDe(x.infoAccess);
+  }
+  return baixadas;
+}
 
 export const URLS_DISTDFE = {
   homologacao: 'https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',
@@ -114,7 +196,8 @@ export async function consultarDistDFe({
   }
 
   const amb = ambiente === 'producao' ? 'producao' : 'homologacao';
-  const agent = new https.Agent({ cert, key, ca: CA_CONFIAVEIS, keepAlive: false });
+  const novoAgent = () => new https.Agent({ cert, key, ca: [...CA_CONFIAVEIS, ...CA_EXTRAS], keepAlive: false });
+  let agent = novoAgent();
   const envelope = montarEnvelope({
     tpAmb: amb === 'producao' ? '1' : '2',
     cUFAutor,
@@ -123,13 +206,33 @@ export async function consultarDistDFe({
   });
 
   let resp;
+  let diagnosticoCadeia;
   try {
     resp = await postSoap(URLS_DISTDFE[amb], envelope, agent);
   } catch (err) {
-    const e = new Error(err.message);
-    e.etapa = 'conexao_tls';
-    e.code = err.code;
-    throw e;
+    const errosCadeia = ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'];
+    if (!errosCadeia.includes(err.code)) {
+      const e = new Error(err.message);
+      e.etapa = 'conexao_tls';
+      e.code = err.code;
+      throw e;
+    }
+    // Cadeia incompleta: descobre o emissor pelo AIA e tenta de novo
+    const host = new URL(URLS_DISTDFE[amb]).hostname;
+    diagnosticoCadeia = { cadeia_servidor: [], acs_baixadas: [] };
+    try {
+      diagnosticoCadeia.cadeia_servidor = await lerCadeiaServidor(host, cert, key);
+      const ultimo = diagnosticoCadeia.cadeia_servidor[diagnosticoCadeia.cadeia_servidor.length - 1];
+      if (ultimo?.aia) diagnosticoCadeia.acs_baixadas = await completarCadeia(ultimo.aia);
+      agent = novoAgent();
+      resp = await postSoap(URLS_DISTDFE[amb], envelope, agent);
+    } catch (err2) {
+      const e = new Error(err2.message);
+      e.etapa = 'conexao_tls_cadeia';
+      e.code = err2.code;
+      e.diagnostico = diagnosticoCadeia;
+      throw e;
+    }
   }
 
   const docs = [];
@@ -153,5 +256,6 @@ export async function consultarDistDFe({
     documentos_no_lote: docs.length,
     documentos: docs,
     trecho_erro: resp.status === 200 ? undefined : resp.texto.slice(0, 600),
+    diagnostico_cadeia: diagnosticoCadeia,
   };
 }
