@@ -23,6 +23,7 @@ const NfseEmitir = lazy(() => import('./pages/NfseEmitir'))
 const Documentos = lazy(() => import('./pages/Documentos'))
 const Configuracoes = lazy(() => import('./pages/Configuracoes'))
 const Certidoes = lazy(() => import('./pages/Certidoes'))
+const DocumentosFiscais = lazy(() => import('./pages/DocumentosFiscais'))
 const DefinirSenha = lazy(() => import('./pages/DefinirSenha'))
 const PortalLogin = lazy(() => import('./pages/portal/PortalLogin'))
 const PortalDefinirSenha = lazy(() => import('./pages/portal/PortalDefinirSenha'))
@@ -124,6 +125,7 @@ export default function App() {
           <Route path="nfse-emitir" element={<GestorRoute><NfseEmitir /></GestorRoute>} />
           <Route path="configuracoes" element={<GestorRoute><Configuracoes /></GestorRoute>} />
           <Route path="certidoes" element={<Certidoes />} />
+          <Route path="documentos-fiscais" element={<GestorRoute><DocumentosFiscais /></GestorRoute>} />
         </Route>
         <Route path="*" element={<Navigate to="/dashboard" />} />
       </Routes>
