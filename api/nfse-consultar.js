@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { consultarNfseServicoPrestado, consultarNfsePorFaixa } from './_webiss-nfse.js';
 import { buscarPerfil, ERRO_VERIFICAR_PERMISSAO } from './_perfil.js';
+import { consultarDistDFe } from './_sefaz-dfe.js';
 
 // Consulta NFS-e já emitidas pela CARSANT no WebISS. Só um gestor
 // autenticado pode chamar. Mesmo padrão de auth de api/nfse-emitir.js.
@@ -31,6 +32,21 @@ export default async function handler(req, res) {
   if (falha) return res.status(503).json({ error: ERRO_VERIFICAR_PERMISSAO });
   if (perfil?.role !== 'gestor') {
     return res.status(403).json({ error: 'Apenas o gestor pode consultar NFS-e.' });
+  }
+
+  // Teste da captura fiscal (Fase 1): consulta a Distribuição DF-e da SEFAZ
+  // com o certificado A1 do cliente. Fica aqui (e não num arquivo novo) para
+  // não ultrapassar o limite de funções da Vercel. Não grava nada no banco.
+  if (req.body?.tipo === 'sefaz-dfe-teste') {
+    try {
+      const r = await consultarDistDFe({
+        cnpj: req.body.cnpj || '09225961000250',
+        ambiente: req.body.ambiente === 'producao' ? 'producao' : 'homologacao',
+      });
+      return res.status(200).json(r);
+    } catch (e) {
+      return res.status(502).json({ ok: false, etapa: e.etapa || 'geral', erro: e.message, code: e.code });
+    }
   }
 
   const { tipo, filtros, ambiente } = req.body || {};
