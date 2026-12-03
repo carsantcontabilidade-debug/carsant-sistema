@@ -1,7 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { consultarNfseServicoPrestado, consultarNfsePorFaixa } from './_webiss-nfse.js';
 import { buscarPerfil, ERRO_VERIFICAR_PERMISSAO } from './_perfil.js';
-import { consultarDistDFe, capturarCliente, recuperarLacuna, manifestarCiencia } from './_sefaz-dfe.js';
+import { consultarDistDFe, capturarCliente, recuperarLacuna, manifestarCiencia, manifestar, rotinaFiscal } from './_sefaz-dfe.js';
 
 // Consulta NFS-e já emitidas pela CARSANT no WebISS. Só um gestor
 // autenticado pode chamar. Mesmo padrão de auth de api/nfse-emitir.js.
@@ -11,6 +11,21 @@ const SUPABASE_ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 export default async function handler(req, res) {
+  // Rotina fiscal agendada (Vercel Cron, 3x ao dia). A Vercel envia
+  // "Authorization: Bearer <CRON_SECRET>" quando a variável CRON_SECRET existe.
+  if (req.method === 'GET' && req.query?.rotina === 'fiscal') {
+    const segredo = process.env.CRON_SECRET;
+    if (!segredo || req.headers.authorization !== `Bearer ${segredo}`) {
+      return res.status(401).json({ error: 'Não autorizado.' });
+    }
+    try {
+      const adminCron = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+      return res.status(200).json(await rotinaFiscal(adminCron));
+    } catch (e) {
+      return res.status(500).json({ ok: false, erro: e.message });
+    }
+  }
+
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Método não permitido' });
@@ -46,6 +61,21 @@ export default async function handler(req, res) {
       return res.status(200).json(r);
     } catch (e) {
       return res.status(502).json({ ok: false, etapa: e.etapa || 'geral', erro: e.message, code: e.code, diagnostico: e.diagnostico });
+    }
+  }
+
+  // Manifestação genérica: ciencia (210210) ou confirmacao (210200)
+  if (req.body?.tipo === 'sefaz-manifestar') {
+    try {
+      const r = await manifestar(admin, {
+        cnpj: req.body.cnpj,
+        chaves: req.body.chaves,
+        ambiente: req.body.ambiente === 'homologacao' ? 'homologacao' : 'producao',
+        tipo: req.body.evento,
+      });
+      return res.status(200).json(r);
+    } catch (e) {
+      return res.status(502).json({ ok: false, etapa: e.etapa || 'manifestacao', erro: e.message, code: e.code });
     }
   }
 

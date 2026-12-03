@@ -616,8 +616,14 @@ function dataHoraBahia() {
   return d.toISOString().slice(0, 19) + '-03:00';
 }
 
-export function montarEventoCiencia({ chave, cnpj, tpAmb, dhEvento }) {
-  const id = `ID210210${chave}01`;
+export const TIPOS_MANIFESTACAO = {
+  ciencia: { tpEvento: '210210', desc: 'Ciencia da Operacao' },
+  confirmacao: { tpEvento: '210200', desc: 'Confirmacao da Operacao' },
+};
+
+export function montarEventoCiencia({ chave, cnpj, tpAmb, dhEvento, tipo = 'ciencia' }) {
+  const t = TIPOS_MANIFESTACAO[tipo] || TIPOS_MANIFESTACAO.ciencia;
+  const id = `ID${t.tpEvento}${chave}01`;
   const xml =
     `<evento xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00">` +
     `<infEvento Id="${id}">` +
@@ -626,10 +632,10 @@ export function montarEventoCiencia({ chave, cnpj, tpAmb, dhEvento }) {
     `<CNPJ>${cnpj}</CNPJ>` +
     `<chNFe>${chave}</chNFe>` +
     `<dhEvento>${dhEvento}</dhEvento>` +
-    `<tpEvento>210210</tpEvento>` +
+    `<tpEvento>${t.tpEvento}</tpEvento>` +
     `<nSeqEvento>1</nSeqEvento>` +
     `<verEvento>1.00</verEvento>` +
-    `<detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento>` +
+    `<detEvento versao="1.00"><descEvento>${t.desc}</descEvento></detEvento>` +
     `</infEvento>` +
     `</evento>`;
   return { id, xml };
@@ -657,7 +663,13 @@ export function assinarEvento(eventoXml, id, { cert, key }) {
   return sig.getSignedXml();
 }
 
-export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'producao' }) {
+export async function manifestarCiencia(admin, args) {
+  return manifestar(admin, { ...args, tipo: 'ciencia' });
+}
+
+export async function manifestar(admin, { cnpj, chaves, ambiente = 'producao', tipo = 'ciencia' }) {
+  if (!TIPOS_MANIFESTACAO[tipo]) throw new Error('Tipo de manifestação inválido: ' + tipo);
+  const tpEvento = TIPOS_MANIFESTACAO[tipo].tpEvento;
   const cnpjLimpo = String(cnpj).replace(/\D/g, '');
   const lista = [...new Set((chaves || []).map((c) => String(c).replace(/\D/g, '')))].filter((c) => c.length === 44);
   if (!lista.length) throw new Error('Informe ao menos uma chave de acesso válida (44 dígitos).');
@@ -675,7 +687,7 @@ export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'produ
   const dhEvento = dataHoraBahia();
 
   const eventosAssinados = lista.map((chave) => {
-    const { id, xml } = montarEventoCiencia({ chave, cnpj: cnpjLimpo, tpAmb, dhEvento });
+    const { id, xml } = montarEventoCiencia({ chave, cnpj: cnpjLimpo, tpAmb, dhEvento, tipo });
     return assinarEvento(xml, id, { cert, key });
   });
 
@@ -718,8 +730,8 @@ export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'produ
       aceitos.map((r) => ({
         cliente_id: certRow.cliente_id,
         chave_acesso: r.chave,
-        tipo_evento: '210210',
-        descricao: 'Ciencia da Operacao (enviada pelo sistema CARSANT)',
+        tipo_evento: tpEvento,
+        descricao: TIPOS_MANIFESTACAO[tipo].desc + ' (enviada pelo sistema CARSANT)',
         sequencia: '1',
         data_evento: dhEvento,
         nsu: null,
@@ -731,6 +743,7 @@ export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'produ
 
   return {
     ok: resp.status === 200,
+    tipo,
     ambiente: amb,
     http: resp.status,
     cStatLote: tagXml(resp.texto, 'cStat'),
@@ -738,4 +751,68 @@ export async function manifestarCiencia(admin, { cnpj, chaves, ambiente = 'produ
     resultados,
     trecho_erro: resp.status === 200 ? undefined : resp.texto.slice(0, 600),
   };
+}
+
+
+// =====================================================================
+// ROTINA AUTOMÁTICA (agendada 3x ao dia na Vercel)
+// Para cada certificado ativo: captura e envia a Ciência da Operação para
+// notas novas ainda dentro do prazo de 10 dias (a SEFAZ recusa depois).
+// =====================================================================
+
+export async function cienciaAutomatica(admin, { cnpj, diasLimite = 9 }) {
+  const cnpjLimpo = String(cnpj).replace(/\D/g, '');
+  const { data: certRow } = await admin
+    .from('certificados_clientes').select('cliente_id').eq('cnpj', cnpjLimpo).maybeSingle();
+  if (!certRow) return { enviadas: 0, motivo: 'sem certificado' };
+
+  const desde = new Date(Date.now() - diasLimite * 24 * 3600 * 1000).toISOString();
+  const { data: candidatos, error } = await admin
+    .from('documentos_fiscais')
+    .select('chave_acesso, situacao_nfe')
+    .eq('cliente_id', certRow.cliente_id)
+    .eq('situacao_xml', 'resumo')
+    .gte('data_emissao', desde)
+    .limit(200);
+  if (error) throw new Error('Erro lendo notas: ' + error.message);
+  const validos = (candidatos || []).filter((d) => d.situacao_nfe !== '3' && d.situacao_nfe !== '2');
+  if (!validos.length) return { enviadas: 0 };
+
+  const { data: jaManif } = await admin
+    .from('eventos_fiscais')
+    .select('chave_acesso')
+    .eq('cliente_id', certRow.cliente_id)
+    .in('tipo_evento', ['210210', '210200'])
+    .in('chave_acesso', validos.map((d) => d.chave_acesso));
+  const feitos = new Set((jaManif || []).map((e) => e.chave_acesso));
+  const chaves = validos.map((d) => d.chave_acesso).filter((c) => !feitos.has(c)).slice(0, 20);
+  if (!chaves.length) return { enviadas: 0 };
+
+  const r = await manifestar(admin, { cnpj: cnpjLimpo, chaves, ambiente: 'producao', tipo: 'ciencia' });
+  const resumo = {};
+  for (const x of r.resultados) resumo[x.cStat] = (resumo[x.cStat] || 0) + 1;
+  return { enviadas: chaves.length, resultado: resumo };
+}
+
+export async function rotinaFiscal(admin) {
+  const { data: certs, error } = await admin
+    .from('certificados_clientes').select('cnpj').eq('status', 'ativo');
+  if (error) throw new Error('Erro lendo certificados: ' + error.message);
+  const saida = [];
+  for (const c of certs || []) {
+    const item = { cnpj: c.cnpj };
+    try {
+      const cap = await capturarCliente(admin, { cnpj: c.cnpj, ambiente: 'producao' });
+      item.captura = cap.aguardando ? cap.mensagem : { cStat: cap.cStat, documentos: cap.documentos, eventos: cap.eventos };
+    } catch (e) {
+      item.erroCaptura = e.message;
+    }
+    try {
+      item.ciencia = await cienciaAutomatica(admin, { cnpj: c.cnpj });
+    } catch (e) {
+      item.erroCiencia = e.message;
+    }
+    saida.push(item);
+  }
+  return { ok: true, executado_em: new Date().toISOString(), clientes: saida };
 }
