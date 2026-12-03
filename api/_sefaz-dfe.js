@@ -12,6 +12,11 @@
 // TLS com o Ambiente Nacional — por isso esta parte roda em Node na Vercel.
 
 import https from 'https';
+import tls from 'tls';
+import { ICP_BRASIL_CA } from './_icp-brasil-ca.js';
+
+// Raízes padrão do Node + cadeia ICP-Brasil (a SEFAZ usa certificados ICP-Brasil)
+const CA_CONFIAVEIS = [...tls.rootCertificates, ICP_BRASIL_CA];
 
 export const URLS_DISTDFE = {
   homologacao: 'https://hom1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx',
@@ -109,7 +114,7 @@ export async function consultarDistDFe({
   }
 
   const amb = ambiente === 'producao' ? 'producao' : 'homologacao';
-  const agent = new https.Agent({ cert, key, keepAlive: false });
+  const agent = new https.Agent({ cert, key, ca: CA_CONFIAVEIS, keepAlive: false });
   const envelope = montarEnvelope({
     tpAmb: amb === 'producao' ? '1' : '2',
     cUFAutor,
