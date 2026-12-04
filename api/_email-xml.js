@@ -8,6 +8,7 @@ import { interpretarDocumento, gravarLoteEscritorio } from './_sefaz-dfe.js';
 
 const MAX_ANEXO = 5 * 1024 * 1024; // 5 MB por anexo
 const MAX_XMLS_ZIP = 500;
+const ROTULO = 'xml-importado'; // etiqueta do Gmail para e-mails já processados
 
 function anexosDe(estrutura, saida = []) {
   if (!estrutura) return saida;
@@ -60,7 +61,10 @@ export async function lerCaixaXml(admin, { limiteMs = 25000, maxMensagens = 40 }
   await client.connect();
   const lock = await client.getMailboxLock('INBOX');
   try {
-    const uids = (await client.search({ seen: false }, { uid: true })) || [];
+    // Não depende de "lido/não lido" (alguém pode abrir a caixa): usa a etiqueta do Gmail
+    // ROTULO para marcar o que já foi importado; olha os últimos 60 dias.
+    let uids = (await client.search({ gmraw: `-label:${ROTULO} newer_than:60d` }, { uid: true })) || [];
+    uids = uids.sort((a, b) => a - b);
     for (const uid of uids.slice(0, maxMensagens)) {
       if (Date.now() - inicio > limiteMs) break;
       resumo.mensagens++;
@@ -88,6 +92,7 @@ export async function lerCaixaXml(admin, { limiteMs = 25000, maxMensagens = 40 }
           }
         }
         if (docs.length || eventos.length) await gravarLoteEscritorio(admin, docs, eventos, resumo);
+        await client.messageFlagsAdd(String(uid), [ROTULO], { uid: true, useLabels: true });
         await client.messageFlagsAdd(String(uid), ['\\Seen'], { uid: true });
       } catch (e) {
         resumo.erros.push(`mensagem ${uid}: ${e.message}`.slice(0, 200));
