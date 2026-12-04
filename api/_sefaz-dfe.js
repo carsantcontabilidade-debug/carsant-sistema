@@ -379,7 +379,7 @@ export function interpretarDocumento({ nsu, schema, xml, cnpjCliente }) {
   return { tipo: 'ignorado', schema: s };
 }
 
-async function gravarLote(admin, clienteId, docs, eventos, resumo) {
+async function gravarLote(admin, clienteId, docs, eventos, resumo, papel = 'destinatario') {
   const agora = new Date().toISOString();
   // Dedup dentro do lote (fica a versão mais completa)
   const porChave = new Map();
@@ -403,7 +403,7 @@ async function gravarLote(admin, clienteId, docs, eventos, resumo) {
     resumo.mantidos += antes - lista.length;
     if (lista.length) {
       const { error } = await admin.from('documentos_fiscais').upsert(
-        lista.map((d) => ({ ...d, cliente_id: clienteId, status_captura: 'capturado', atualizado_em: agora })),
+        lista.map((d) => ({ ...d, cliente_id: clienteId, papel, status_captura: 'capturado', atualizado_em: agora })),
         { onConflict: 'cliente_id,chave_acesso' },
       );
       if (error) throw new Error('Erro ao gravar documentos: ' + error.message);
@@ -429,6 +429,47 @@ async function gravarLote(admin, clienteId, docs, eventos, resumo) {
   }
 }
 
+// Certificado do ESCRITÓRIO (CARSANT): recebe as notas em que o CNPJ do escritório foi
+// autorizado (autXML) pelos clientes. Cada nota vai para o cliente emitente (SAÍDA) e,
+// se o destinatário também for cliente, para ele (ENTRADA). Notas de quem não é cliente são ignoradas.
+async function gravarLoteEscritorio(admin, docs, eventos, resumo) {
+  const { data: clientes, error } = await admin.from('clientes').select('id, cnpj');
+  if (error) throw new Error('Erro lendo clientes: ' + error.message);
+  const porCnpj = new Map();
+  for (const c of clientes || []) {
+    const d = String(c.cnpj || '').replace(/\D/g, '');
+    if (d) porCnpj.set(d, c.id);
+  }
+  const grupos = new Map(); // "clienteId|papel" -> docs
+  const add = (clienteId, papel, d) => {
+    const k = `${clienteId}|${papel}`;
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(d);
+  };
+  for (const d of docs) {
+    const emit = porCnpj.get(String(d.cnpj_emitente || '').replace(/\D/g, ''));
+    const dest = porCnpj.get(String(d.cnpj_destinatario || '').replace(/\D/g, ''));
+    if (emit) add(emit, 'emitente', d);
+    if (dest && dest !== emit) add(dest, 'destinatario', d);
+    if (!emit && !dest) resumo.ignorados++;
+  }
+  // eventos (ex.: cancelamento) vão para o cliente emitente (CNPJ dentro da chave)
+  const eventosPorCliente = new Map();
+  for (const e of eventos) {
+    const emit = porCnpj.get(String(e.chave_acesso || '').slice(6, 20));
+    if (!emit) { resumo.ignorados++; continue; }
+    if (!eventosPorCliente.has(emit)) eventosPorCliente.set(emit, []);
+    eventosPorCliente.get(emit).push(e);
+  }
+  for (const [k, lista] of grupos) {
+    const [clienteId, papel] = k.split('|');
+    const evs = papel === 'emitente' ? (eventosPorCliente.get(clienteId) || []) : [];
+    await gravarLote(admin, clienteId, lista, evs, resumo, papel);
+    if (papel === 'emitente') eventosPorCliente.delete(clienteId);
+  }
+  for (const [clienteId, lista] of eventosPorCliente) await gravarLote(admin, clienteId, [], lista, resumo, 'emitente');
+}
+
 // Captura os documentos de UM certificado cadastrado em certificados_clientes.
 // Em homologação não altera o NSU guardado (que é o de produção).
 export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limiteMs = LIMITE_TEMPO_MS }) {
@@ -437,7 +478,7 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limi
 
   const { data: certRow, error: errCert } = await admin
     .from('certificados_clientes')
-    .select('id, cliente_id, cnpj, ult_nsu, status')
+    .select('id, cliente_id, cnpj, ult_nsu, status, escritorio')
     .eq('cnpj', cnpjLimpo)
     .maybeSingle();
   if (errCert) throw new Error('Erro lendo certificados_clientes: ' + errCert.message);
@@ -447,10 +488,9 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limi
   // Regra da SEFAZ: depois de "nenhum documento" (137) esperar 1 hora
   if (amb === 'producao') {
     const umaHoraAtras = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    const { data: ult } = await admin
-      .from('captura_logs')
-      .select('executado_em, cstat')
-      .eq('cliente_id', certRow.cliente_id)
+    let qUlt = admin.from('captura_logs').select('executado_em, cstat');
+    qUlt = certRow.escritorio ? qUlt.eq('cnpj', cnpjLimpo) : qUlt.eq('cliente_id', certRow.cliente_id);
+    const { data: ult } = await qUlt
       .eq('ambiente', 'producao')
       .gte('executado_em', umaHoraAtras)
       .in('cstat', ['137', '656'])
@@ -496,7 +536,8 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limi
         else if (it.tipo === 'evento') eventos.push(it.registro);
         else resumo.ignorados++;
       }
-      await gravarLote(admin, certRow.cliente_id, docs, eventos, resumo);
+      if (certRow.escritorio) await gravarLoteEscritorio(admin, docs, eventos, resumo);
+      else await gravarLote(admin, certRow.cliente_id, docs, eventos, resumo);
 
       ultNSU = r.ultNSU || ultNSU;
       if (amb === 'producao') {
@@ -508,6 +549,7 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limi
 
     await admin.from('captura_logs').insert({
       cliente_id: certRow.cliente_id,
+      cnpj: cnpjLimpo,
       status: ultimo && ['137', '138'].includes(ultimo.cStat) ? 'sucesso' : 'erro',
       documentos_novos: resumo.documentos + resumo.eventos,
       ambiente: amb,
@@ -532,6 +574,7 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limi
   } catch (err) {
     await admin.from('captura_logs').insert({
       cliente_id: certRow.cliente_id,
+      cnpj: cnpjLimpo,
       status: 'erro',
       documentos_novos: resumo.documentos + resumo.eventos,
       ambiente: amb,
@@ -548,7 +591,7 @@ export async function recuperarLacuna(admin, { cnpj, de, ate }) {
   const cnpjLimpo = String(cnpj).replace(/\D/g, '');
   const { data: certRow, error } = await admin
     .from('certificados_clientes')
-    .select('id, cliente_id, status')
+    .select('id, cliente_id, status, escritorio')
     .eq('cnpj', cnpjLimpo)
     .maybeSingle();
   if (error || !certRow) throw new Error('Certificado não encontrado para o CNPJ ' + cnpjLimpo);
@@ -574,7 +617,8 @@ export async function recuperarLacuna(admin, { cnpj, de, ate }) {
         else if (it.tipo === 'evento') eventos.push(it.registro);
         else resumo.ignorados++;
       }
-      await gravarLote(admin, certRow.cliente_id, docs, eventos, resumo);
+      if (certRow.escritorio) await gravarLoteEscritorio(admin, docs, eventos, resumo);
+      else await gravarLote(admin, certRow.cliente_id, docs, eventos, resumo);
     } else if (r.cStat === '137' || r.cStat === '632') {
       resumo.sem_documento.push(String(nsu));
     } else {
@@ -803,7 +847,7 @@ export async function rotinaFiscal(admin) {
   const inicioRotina = Date.now();
   const ORCAMENTO_MS = 48000;
   const { data: certs, error } = await admin
-    .from('certificados_clientes').select('cnpj, ultima_captura_em').eq('status', 'ativo')
+    .from('certificados_clientes').select('cnpj, ultima_captura_em, escritorio').eq('status', 'ativo')
     .order('ultima_captura_em', { ascending: true, nullsFirst: true });
   if (error) throw new Error('Erro lendo certificados: ' + error.message);
   const saida = [];
@@ -817,7 +861,7 @@ export async function rotinaFiscal(admin) {
     } catch (e) {
       item.erroCaptura = e.message;
     }
-    if (ORCAMENTO_MS - (Date.now() - inicioRotina) > 6000) {
+    if (!c.escritorio && ORCAMENTO_MS - (Date.now() - inicioRotina) > 6000) {
       try {
         item.ciencia = await cienciaAutomatica(admin, { cnpj: c.cnpj });
       } catch (e) {
@@ -853,7 +897,7 @@ export async function gerarTarefasPortal(admin, { forcar = false } = {}) {
   const ultimoDia = new Date(Date.UTC(ano, mes + 1, 0)).getUTCDate();
   const prazo = `${agoraBA.getUTCFullYear()}-${String(agoraBA.getUTCMonth() + 1).padStart(2, '0')}-02`;
 
-  const { data: certs, error } = await admin.from('certificados_clientes').select('cliente_id, cnpj').eq('status', 'ativo');
+  const { data: certs, error } = await admin.from('certificados_clientes').select('cliente_id, cnpj').eq('status', 'ativo').eq('escritorio', false);
   if (error) throw new Error('Erro lendo certificados: ' + error.message);
   const ids = [...new Set((certs || []).map((c) => c.cliente_id))];
   if (!ids.length) return { gerado: false, motivo: 'sem clientes' };

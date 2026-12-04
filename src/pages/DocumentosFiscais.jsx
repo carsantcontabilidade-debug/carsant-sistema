@@ -141,11 +141,13 @@ export default function DocumentosFiscais() {
   const clienteAtual = clientes.find((c) => c.id === clienteId)
 
   async function carregarClientes() {
-    const { data: certs } = await supabase.from('certificados_clientes').select('cliente_id, cnpj, status, ult_nsu')
-    const ids = [...new Set((certs || []).map((c) => c.cliente_id))]
-    if (!ids.length) { setLoading(false); return }
-    const { data: cli } = await supabase.from('clientes').select('id, nome, cnpj').in('id', ids).order('nome')
-    const lista = (cli || []).map((c) => ({ ...c, cert: (certs || []).find((x) => x.cliente_id === c.id) }))
+    // clientes com certificado próprio ou com notas no sistema (inclusive as captadas pelo certificado do escritório)
+    const { data: cli } = await supabase.from('clientes_fiscais').select('*').order('nome')
+    const lista = (cli || []).map((c) => ({
+      id: c.id, nome: c.nome, cnpj: c.cnpj,
+      temCertificado: !!c.cnpj_certificado,
+      cert: { cnpj: c.cnpj_certificado || String(c.cnpj || '').replace(/\D/g, ''), status: c.status, ult_nsu: c.ult_nsu },
+    }))
     setClientes(lista)
     if (lista.length) setClienteId(lista[0].id)
     else setLoading(false)
@@ -595,7 +597,8 @@ export default function DocumentosFiscais() {
           <p className="text-sm text-gray-500 mt-1">Entradas capturadas da SEFAZ 3x ao dia · saídas e conferência pelos relatórios do portal SEFAZ-BA.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={capturarAgora} disabled={capturando || !clienteAtual}
+          <button onClick={capturarAgora} disabled={capturando || !clienteAtual?.temCertificado}
+            title={clienteAtual?.temCertificado ? 'Buscar agora as notas na SEFAZ com o certificado deste cliente' : 'Cliente sem certificado próprio — as notas chegam pela captura do escritório (autXML)'}
             className="inline-flex items-center gap-2 border border-gray-200 hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg disabled:opacity-50">
             {capturando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Capturar agora
           </button>

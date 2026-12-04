@@ -59,6 +59,7 @@ function Selo({ cor, children }) {
 export default function CofreFiscal() {
   const [aba, setAba] = useState('situacao')
   const [situacao, setSituacao] = useState([])
+  const [escritorio, setEscritorio] = useState([])
   const [carregando, setCarregando] = useState(true)
   const [busca, setBusca] = useState('')
   const [soPendencias, setSoPendencias] = useState(false)
@@ -87,8 +88,12 @@ export default function CofreFiscal() {
 
   async function carregar() {
     setCarregando(true)
-    const { data } = await supabase.from('cofre_situacao').select('*').order('nome')
+    const [{ data }, { data: esc }] = await Promise.all([
+      supabase.from('cofre_situacao').select('*').order('nome'),
+      supabase.from('certificados_clientes').select('cnpj, titular, emissor, validade_fim, ultima_captura_em, status').eq('escritorio', true),
+    ])
     setSituacao(data || [])
+    setEscritorio(esc || [])
     setCarregando(false)
   }
 
@@ -189,6 +194,7 @@ export default function CofreFiscal() {
       for (let i = 0; i < prontos.length; i += 15) {
         const lote = prontos.slice(i, i + 15).map((l) => ({
           cnpj: l.cnpj, certPem: l.certPem, keyPem: l.keyPem, titular: l.titular, emissor: l.emissor, validade_fim: l.validade_fim,
+          escritorio: !!l.escritorio,
         }))
         const r = await chamarApi({ tipo: 'cofre-certificados', itens: lote })
         todos.push(...r.resultado)
@@ -265,6 +271,7 @@ export default function CofreFiscal() {
     }
   }
 
+  const cnpjsClientes = useMemo(() => new Set(situacao.map((s) => soDigitos(s.cnpj))), [situacao])
   const contagemLidos = lidos.reduce((a, l) => { a[l.status] = (a[l.status] || 0) + 1; return a }, {})
   const cab = planilha ? planilha.linhas[linhaCab] || [] : []
   const opcoesCol = cab.map((c, i) => <option key={i} value={i}>{`${String.fromCharCode(65 + (i % 26))} — ${c || '(sem título)'}`}</option>)
@@ -292,6 +299,20 @@ export default function CofreFiscal() {
 
       {aba === 'situacao' && (
         <div className="space-y-3">
+          <div className={`card p-4 text-sm ${escritorio.length ? '' : 'border-amber-200 bg-amber-50'}`}>
+            <div className="font-medium text-gray-800">Certificado do escritório (captura das notas de SAÍDA via autXML)</div>
+            {escritorio.length ? escritorio.map((e) => (
+              <div key={e.cnpj} className="text-gray-600 mt-1">
+                {e.titular} — {fmtDoc(e.cnpj)} · válido até {dataBR(e.validade_fim)}
+                {e.ultima_captura_em ? ` · última captura ${new Date(e.ultima_captura_em).toLocaleString('pt-BR')}` : ' · aguardando 1ª captura'}
+              </div>
+            )) : (
+              <div className="text-amber-800 mt-1">
+                Ainda não cadastrado. Importe o certificado A1 da CARSANT em “Importar certificados” e marque “é o certificado do escritório”.
+                Depois, cada cliente deve informar o CNPJ da CARSANT no campo de autorizados a baixar o XML (autXML) do seu emissor.
+              </div>
+            )}
+          </div>
           <div className="flex flex-wrap gap-3 items-center">
             <div className="relative flex-1 min-w-[240px]">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -419,6 +440,13 @@ export default function CofreFiscal() {
                       <td className="px-3 py-2 whitespace-nowrap">{l.validade_fim ? dataBR(l.validade_fim) : ''}</td>
                       <td className="px-4 py-2">
                         {l.status === 'ok' && <Selo cor="bg-green-50 text-green-700 border-green-200">pronto para guardar</Selo>}
+                        {l.status === 'ok' && !cnpjsClientes.has(soDigitos(l.cnpj)) && (
+                          <label className="flex items-center gap-1 text-xs text-gray-600 mt-1">
+                            <input type="checkbox" checked={!!l.escritorio}
+                              onChange={(e) => setLidos((ls) => ls.map((x) => (x.id === l.id ? { ...x, escritorio: e.target.checked } : x)))} />
+                            sem cliente com este CNPJ — <b>é o certificado do escritório (CARSANT)</b>
+                          </label>
+                        )}
                         {l.status === 'enviado' && <Selo cor="bg-blue-50 text-blue-700 border-blue-200">enviado</Selo>}
                         {l.status === 'vencido' && <Selo cor="bg-gray-50 text-gray-500 border-gray-200">vencido — ignorado</Selo>}
                         {l.status === 'duplicado' && <Selo cor="bg-gray-50 text-gray-500 border-gray-200">há versão mais nova</Selo>}

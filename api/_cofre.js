@@ -71,8 +71,9 @@ export async function salvarCertificados(adm, itens) {
       if (!String(it.certPem).includes('BEGIN CERTIFICATE') || !/BEGIN (RSA )?PRIVATE KEY/.test(String(it.keyPem))) {
         throw new Error('conteúdo do certificado inválido');
       }
+      const escritorio = it.escritorio === true;
       const cliente = clientes.get(cnpj);
-      if (!cliente) throw new Error('nenhum cliente cadastrado com este CNPJ');
+      if (!cliente && !escritorio) throw new Error('nenhum cliente cadastrado com este CNPJ');
       const { data: atual } = await adm.from('certificados_clientes')
         .select('id, validade_fim, cert_cifrado').eq('cnpj', cnpj).maybeSingle();
       // não troca um certificado mais novo por um mais antigo
@@ -80,9 +81,10 @@ export async function salvarCertificados(adm, itens) {
         throw new Error('já existe um certificado com validade maior');
       }
       const dados = {
-        cliente_id: cliente.id,
+        cliente_id: escritorio ? null : cliente.id,
+        escritorio,
         cnpj,
-        nome_certificado: it.titular || cliente.nome,
+        nome_certificado: it.titular || cliente?.nome || 'Escritório',
         titular: it.titular || null,
         emissor: it.emissor || null,
         validade_fim: it.validade_fim ? String(it.validade_fim).slice(0, 10) : null,
@@ -101,7 +103,7 @@ export async function salvarCertificados(adm, itens) {
         if (error) throw new Error(error.message);
         r.acao = 'cadastrado';
       }
-      r.cliente = cliente.nome;
+      r.cliente = escritorio ? 'ESCRITÓRIO (captura das saídas via autXML)' : cliente.nome;
       r.ok = true;
     } catch (e) {
       r.ok = false;
