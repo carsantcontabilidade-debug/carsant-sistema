@@ -119,7 +119,8 @@ function letraParaIndice(ref) {
   return n - 1
 }
 
-export async function lerPlanilha(arquivo) {
+// Lê .xlsx/.csv. Com { todasAbas: true } devolve [{ nome, linhas }] de todas as abas do .xlsx.
+export async function lerPlanilha(arquivo, opcoes = {}) {
   const nome = arquivo.name.toLowerCase()
   const buf = await arquivo.arrayBuffer()
   if (nome.endsWith('.csv') || nome.endsWith('.txt')) {
@@ -148,30 +149,35 @@ export async function lerPlanilha(arquivo) {
   const xml = async (p) => { const f = z.file(p); return f ? parser.parseFromString(await f.async('string'), 'application/xml') : null }
   const wb = await xml('xl/workbook.xml')
   const rels = await xml('xl/_rels/workbook.xml.rels')
-  const primeira = wb?.getElementsByTagName('sheet')[0]
-  const rid = primeira?.getAttribute('r:id')
-  let alvo = 'worksheets/sheet1.xml'
-  for (const r of rels ? Array.from(rels.getElementsByTagName('Relationship')) : []) if (r.getAttribute('Id') === rid) alvo = r.getAttribute('Target')
-  const caminho = alvo.startsWith('/') ? alvo.slice(1) : `xl/${alvo.replace(/^\.\//, '')}`
   const ss = await xml('xl/sharedStrings.xml')
   const compartilhadas = ss ? Array.from(ss.getElementsByTagName('si')).map((si) => Array.from(si.getElementsByTagName('t')).map((t) => t.textContent).join('')) : []
-  const folha = await xml(caminho)
-  if (!folha) throw new Error('Não encontrei a primeira aba da planilha.')
-  const linhas = []
-  for (const row of Array.from(folha.getElementsByTagName('row'))) {
-    const l = []
-    for (const c of Array.from(row.getElementsByTagName('c'))) {
-      const i = letraParaIndice(c.getAttribute('r') || '')
-      const t = c.getAttribute('t')
-      let v = ''
-      if (t === 's') v = compartilhadas[Number(c.getElementsByTagName('v')[0]?.textContent)] ?? ''
-      else if (t === 'inlineStr') v = Array.from(c.getElementsByTagName('t')).map((x) => x.textContent).join('')
-      else v = c.getElementsByTagName('v')[0]?.textContent ?? ''
-      l[i] = String(v).trim()
+  const alvos = new Map()
+  for (const r of rels ? Array.from(rels.getElementsByTagName('Relationship')) : []) alvos.set(r.getAttribute('Id'), r.getAttribute('Target'))
+  const abas = []
+  for (const [i, sh] of Array.from(wb?.getElementsByTagName('sheet') || []).entries()) {
+    const alvo = alvos.get(sh.getAttribute('r:id')) || `worksheets/sheet${i + 1}.xml`
+    const caminho = alvo.startsWith('/') ? alvo.slice(1) : `xl/${alvo.replace(/^\.\//, '')}`
+    const folha = await xml(caminho)
+    if (!folha) continue
+    const linhas = []
+    for (const row of Array.from(folha.getElementsByTagName('row'))) {
+      const l = []
+      for (const c of Array.from(row.getElementsByTagName('c'))) {
+        const idx = letraParaIndice(c.getAttribute('r') || '')
+        const t = c.getAttribute('t')
+        let v = ''
+        if (t === 's') v = compartilhadas[Number(c.getElementsByTagName('v')[0]?.textContent)] ?? ''
+        else if (t === 'inlineStr') v = Array.from(c.getElementsByTagName('t')).map((x) => x.textContent).join('')
+        else v = c.getElementsByTagName('v')[0]?.textContent ?? ''
+        l[idx] = String(v).trim()
+      }
+      linhas.push(Array.from(l, (x) => x ?? ''))
     }
-    linhas.push(Array.from(l, (x) => x ?? ''))
+    abas.push({ nome: sh.getAttribute('name') || `Aba ${i + 1}`, linhas: linhas.filter((l) => l.some((x) => x)) })
   }
-  return linhas.filter((l) => l.some((x) => x))
+  if (!abas.length) throw new Error('Não encontrei nenhuma aba na planilha.')
+  if (opcoes.todasAbas) return abas
+  return abas[0].linhas
 }
 
 // CNPJ guardado como número no Excel perde o zero à esquerda: completa para 14 dígitos

@@ -227,17 +227,39 @@ export default function CofreFiscal() {
   async function abrirPlanilha(f) {
     if (!f) return
     try {
-      const linhas = await lerPlanilha(f)
-      if (!linhas.length) throw new Error('Planilha vazia.')
-      setPlanilha({ nome: f.name, linhas })
-      setLinhaCab(0)
+      let abas = await lerPlanilha(f, { todasAbas: true })
+      if (abas.length && Array.isArray(abas[0])) abas = [{ nome: 'Planilha', linhas: abas }] // .csv
+      abas = abas.filter((a) => a.linhas.length)
+      if (!abas.length) throw new Error('Planilha vazia.')
+      // sugere a aba com mais linhas que têm CNPJ, usuário e senha preenchidos
+      const pontuar = (a) => { const c = acharCabecalho(a.linhas); return contarValidas(a.linhas, c) }
+      const melhor = abas.reduce((m, a, i) => (pontuar(a) > pontuar(abas[m]) ? i : m), 0)
       setRetornoSenhas(null)
-      adivinharColunas(linhas[0] || [])
+      escolherAba({ nome: f.name, abas }, melhor)
     } catch (e) {
       alert(e.message)
     } finally {
       if (planilhaRef.current) planilhaRef.current.value = ''
     }
+  }
+
+  function acharCabecalho(linhas) {
+    const i = linhas.slice(0, 10).findIndex((l) => l.some((c) => /senha/i.test(String(c))))
+    const cab = i >= 0 ? i : 0
+    const l = linhas[cab] || []
+    const acha = (re) => l.findIndex((c) => re.test(String(c).toLowerCase()))
+    return { linha: cab, cnpj: acha(/cnpj|inscri..o federal/), usuario: acha(/usu.rio|login|usuario/), senha: acha(/senha/) }
+  }
+  function contarValidas(linhas, c) {
+    if (c.cnpj < 0 || c.usuario < 0 || c.senha < 0) return 0
+    return linhas.slice(c.linha + 1).filter((l) => normalizarCnpj(l[c.cnpj]).length === 14 && String(l[c.usuario] || '').trim() && String(l[c.senha] || '')).length
+  }
+  function escolherAba(arq, idx) {
+    const aba = arq.abas[idx]
+    const c = acharCabecalho(aba.linhas)
+    setPlanilha({ nome: arq.nome, abas: arq.abas, abaIdx: idx, linhas: aba.linhas })
+    setLinhaCab(c.linha)
+    adivinharColunas(aba.linhas[c.linha] || [])
   }
 
   function adivinharColunas(cab) {
@@ -491,6 +513,12 @@ export default function CofreFiscal() {
               <div className="space-y-3">
                 <div className="text-sm text-gray-700">Planilha: <b>{planilha.nome}</b> — {planilha.linhas.length} linhas</div>
                 <div className="flex flex-wrap gap-3 items-end">
+                  {planilha.abas?.length > 1 && (
+                    <label className="text-sm"><span className="block text-gray-600 mb-1">Aba</span>
+                      <select value={planilha.abaIdx} onChange={(e) => escolherAba(planilha, Number(e.target.value))} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm">
+                        {planilha.abas.map((a, i) => <option key={i} value={i}>{a.nome}</option>)}
+                      </select></label>
+                  )}
                   <label className="text-sm"><span className="block text-gray-600 mb-1">Linha dos títulos</span>
                     <select value={linhaCab} onChange={(e) => { setLinhaCab(Number(e.target.value)); adivinharColunas(planilha.linhas[Number(e.target.value)] || []) }} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm">
                       {planilha.linhas.slice(0, 10).map((l, i) => <option key={i} value={i}>{i + 1}: {l.filter(Boolean).slice(0, 3).join(' | ').slice(0, 50)}</option>)}

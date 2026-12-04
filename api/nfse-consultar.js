@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { consultarNfseServicoPrestado, consultarNfsePorFaixa } from './_webiss-nfse.js';
 import { buscarPerfil, ERRO_VERIFICAR_PERMISSAO } from './_perfil.js';
 import { salvarCertificados, salvarSenhasPortal, verSenhaPortal } from './_cofre.js';
-import { consultarDistDFe, capturarCliente, recuperarLacuna, manifestarCiencia, manifestar, rotinaFiscal } from './_sefaz-dfe.js';
+import { consultarDistDFe, capturarCliente, recuperarLacuna, manifestarCiencia, manifestar, rotinaFiscal, consultarChavesEscritorio, atribuirPendentes } from './_sefaz-dfe.js';
 
 // Consulta NFS-e já emitidas pela CARSANT no WebISS. Só um gestor
 // autenticado pode chamar. Mesmo padrão de auth de api/nfse-emitir.js.
@@ -128,6 +128,22 @@ export default async function handler(req, res) {
   }
 
   // Captura completa (grava em documentos_fiscais / eventos_fiscais)
+  if (req.body?.tipo === 'sefaz-chaves') {
+    try {
+      return res.status(200).json(await consultarChavesEscritorio(admin, { chaves: req.body.chaves }));
+    } catch (e) {
+      return res.status(502).json({ ok: false, erro: e.message });
+    }
+  }
+
+  if (req.body?.tipo === 'fila-atribuir') {
+    try {
+      return res.status(200).json(await atribuirPendentes(admin));
+    } catch (e) {
+      return res.status(502).json({ ok: false, erro: e.message });
+    }
+  }
+
   if (req.body?.tipo === 'sefaz-dfe-capturar') {
     try {
       const r = await capturarCliente(admin, {

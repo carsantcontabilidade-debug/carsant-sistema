@@ -134,10 +134,12 @@ export async function carregarCertificado(cnpj) {
   return certificadoDoCofre(cnpj);
 }
 
-function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU, nsuEspecifico }) {
-  const filtro = nsuEspecifico
-    ? `<consNSU><NSU>${nsuEspecifico}</NSU></consNSU>`
-    : `<distNSU><ultNSU>${ultNSU}</ultNSU></distNSU>`;
+function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU, nsuEspecifico, chave }) {
+  const filtro = chave
+    ? `<consChNFe><chNFe>${chave}</chNFe></consChNFe>`
+    : nsuEspecifico
+      ? `<consNSU><NSU>${nsuEspecifico}</NSU></consNSU>`
+      : `<distNSU><ultNSU>${ultNSU}</ultNSU></distNSU>`;
   return (
     '<?xml version="1.0" encoding="utf-8"?>' +
     '<soap12:Envelope xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">' +
@@ -226,8 +228,10 @@ export async function consultarDistDFe({
   cUFAutor = '29',
   incluirDocumentos = false,
   nsuEspecifico = null,
+  chave = null,
 }) {
   const cnpjLimpo = String(cnpj || '').replace(/\D/g, '');
+  if (chave && !/^\d{44}$/.test(String(chave))) throw new Error('Chave de acesso inválida (precisa ter 44 números)');
   const { cert, key } = await carregarCertificado(cnpjLimpo);
   if (!cert || !key) {
     const e = new Error(`Certificado do CNPJ ${cnpjLimpo} não encontrado (nem na Vercel nem no cofre do sistema)`);
@@ -242,6 +246,7 @@ export async function consultarDistDFe({
     cnpj: cnpjLimpo,
     ultNSU: String(ultNSU).padStart(15, '0'),
     nsuEspecifico: nsuEspecifico ? String(nsuEspecifico).padStart(15, '0') : null,
+    chave: chave ? String(chave) : null,
   });
 
   const { resp, diagnostico: diagnosticoCadeia } = await postSoapSeguro(URLS_DISTDFE[amb], envelope, { cert, key });
@@ -433,6 +438,7 @@ async function gravarLote(admin, clienteId, docs, eventos, resumo, papel = 'dest
 // autorizado (autXML) pelos clientes. Cada nota vai para o cliente emitente (SAÍDA) e,
 // se o destinatário também for cliente, para ele (ENTRADA). Notas de quem não é cliente são ignoradas.
 async function gravarLoteEscritorio(admin, docs, eventos, resumo) {
+  const pendentes = []; // notas de CNPJs que ainda não são clientes: ficam guardadas (fila de espera)
   const { data: clientes, error } = await admin.from('clientes').select('id, cnpj');
   if (error) throw new Error('Erro lendo clientes: ' + error.message);
   const porCnpj = new Map();
@@ -451,13 +457,16 @@ async function gravarLoteEscritorio(admin, docs, eventos, resumo) {
     const dest = porCnpj.get(String(d.cnpj_destinatario || '').replace(/\D/g, ''));
     if (emit) add(emit, 'emitente', d);
     if (dest && dest !== emit) add(dest, 'destinatario', d);
-    if (!emit && !dest) resumo.ignorados++;
+    if (!emit && !dest) pendentes.push({ chave_acesso: d.chave_acesso, tipo: 'documento', cnpj_emitente: d.cnpj_emitente || null, cnpj_destinatario: d.cnpj_destinatario || null, registro: d });
   }
   // eventos (ex.: cancelamento) vão para o cliente emitente (CNPJ dentro da chave)
   const eventosPorCliente = new Map();
   for (const e of eventos) {
     const emit = porCnpj.get(String(e.chave_acesso || '').slice(6, 20));
-    if (!emit) { resumo.ignorados++; continue; }
+    if (!emit) {
+      pendentes.push({ chave_acesso: `${e.chave_acesso}|${e.tipo_evento || ''}|${e.sequencia || ''}`, tipo: 'evento', cnpj_emitente: String(e.chave_acesso || '').slice(6, 20), cnpj_destinatario: null, registro: e });
+      continue;
+    }
     if (!eventosPorCliente.has(emit)) eventosPorCliente.set(emit, []);
     eventosPorCliente.get(emit).push(e);
   }
@@ -468,6 +477,55 @@ async function gravarLoteEscritorio(admin, docs, eventos, resumo) {
     if (papel === 'emitente') eventosPorCliente.delete(clienteId);
   }
   for (const [clienteId, lista] of eventosPorCliente) await gravarLote(admin, clienteId, [], lista, resumo, 'emitente');
+  if (pendentes.length) {
+    const { error: errP } = await admin.from('documentos_fiscais_pendentes').upsert(pendentes, { onConflict: 'chave_acesso' });
+    if (errP) throw new Error('Erro guardando na fila de espera: ' + errP.message);
+    resumo.na_fila = (resumo.na_fila || 0) + pendentes.length;
+  }
+}
+
+// Fila de espera: quando um CNPJ vira cliente, as notas guardadas são atribuídas a ele.
+export async function atribuirPendentes(admin) {
+  const { data: fila, error } = await admin.from('documentos_fiscais_pendentes').select('chave_acesso, tipo, cnpj_emitente, cnpj_destinatario, registro').limit(2000);
+  if (error) throw new Error('Erro lendo a fila de espera: ' + error.message);
+  if (!fila?.length) return { atribuidos: 0, na_fila: 0 };
+  const { data: clientes } = await admin.from('clientes').select('cnpj');
+  const cnpjs = new Set((clientes || []).map((c) => String(c.cnpj || '').replace(/\D/g, '')).filter(Boolean));
+  const prontos = fila.filter((f) => cnpjs.has(f.cnpj_emitente) || cnpjs.has(f.cnpj_destinatario));
+  if (!prontos.length) return { atribuidos: 0, na_fila: fila.length };
+  const resumo = { documentos: 0, completos: 0, resumos: 0, eventos: 0, ignorados: 0, mantidos: 0 };
+  await gravarLoteEscritorio(admin,
+    prontos.filter((f) => f.tipo === 'documento').map((f) => f.registro),
+    prontos.filter((f) => f.tipo === 'evento').map((f) => f.registro), resumo);
+  await admin.from('documentos_fiscais_pendentes').delete().in('chave_acesso', prontos.map((f) => f.chave_acesso));
+  return { atribuidos: prontos.length, na_fila: fila.length - prontos.length };
+}
+
+// Consulta notas pela CHAVE com o certificado do escritório (autXML). Não depende da fila de NSU.
+export async function consultarChavesEscritorio(admin, { chaves }) {
+  const lista = [...new Set((chaves || []).map((c) => String(c).replace(/\D/g, '')))].filter((c) => c.length === 44).slice(0, 20);
+  if (!lista.length) throw new Error('Informe ao menos uma chave de acesso com 44 números');
+  const { data: esc } = await admin.from('certificados_clientes').select('cnpj').eq('escritorio', true).eq('status', 'ativo').limit(1);
+  if (!esc?.length) throw new Error('Certificado do escritório não cadastrado no Cofre');
+  const cnpjEsc = esc[0].cnpj;
+  const resultados = [];
+  const resumo = { documentos: 0, completos: 0, resumos: 0, eventos: 0, ignorados: 0, mantidos: 0 };
+  for (const chave of lista) {
+    try {
+      const r = await consultarDistDFe({ cnpj: cnpjEsc, ambiente: 'producao', chave, incluirDocumentos: true });
+      const docs = []; const eventos = [];
+      for (const d of r.documentos || []) {
+        const it = interpretarDocumento({ nsu: d.nsu, schema: d.schema, xml: descompactar(d.conteudo), cnpjCliente: cnpjEsc });
+        if (it.tipo === 'documento') docs.push(it.registro);
+        else if (it.tipo === 'evento') eventos.push(it.registro);
+      }
+      if (docs.length || eventos.length) await gravarLoteEscritorio(admin, docs, eventos, resumo);
+      resultados.push({ chave, cStat: r.cStat, xMotivo: r.xMotivo, documentos: docs.length, completos: docs.filter((d) => d.situacao_xml === 'completo').length, eventos: eventos.length });
+    } catch (e) {
+      resultados.push({ chave, erro: e.message });
+    }
+  }
+  return { ok: true, cnpj_escritorio: cnpjEsc, resultados, ...resumo };
 }
 
 // Captura os documentos de UM certificado cadastrado em certificados_clientes.
@@ -846,6 +904,8 @@ export async function rotinaFiscal(admin) {
   // o que não couber fica para a próxima execução (3x ao dia).
   const inicioRotina = Date.now();
   const ORCAMENTO_MS = 48000;
+  let fila = null;
+  try { fila = await atribuirPendentes(admin); } catch (e) { fila = { erro: e.message }; }
   const { data: certs, error } = await admin
     .from('certificados_clientes').select('cnpj, ultima_captura_em, escritorio').eq('status', 'ativo')
     .order('ultima_captura_em', { ascending: true, nullsFirst: true });
@@ -877,7 +937,7 @@ export async function rotinaFiscal(admin) {
   } catch (e) {
     tarefasPortal = { erro: e.message };
   }
-  return { ok: true, executado_em: new Date().toISOString(), clientes: saida, tarefasPortal };
+  return { ok: true, executado_em: new Date().toISOString(), clientes: saida, tarefasPortal, fila };
 }
 
 // Dias 01 e 02 (horário da Bahia): cria, para cada cliente com certificado ativo, a tarefa

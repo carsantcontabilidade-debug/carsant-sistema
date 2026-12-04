@@ -5,6 +5,7 @@ import { abrirDanfe } from '../lib/danfe'
 import {
   Loader2, Search, Download, RefreshCw, FileCode2, FileSpreadsheet, Upload, PackageOpen, Printer,
   ArrowDownToLine, ArrowUpFromLine, ShieldCheck, AlertTriangle, CheckCircle2, Eye,
+  KeySquare,
 } from 'lucide-react'
 
 // Documentos Fiscais: notas de entrada capturadas da SEFAZ (Distribuição DF-e), notas emitidas
@@ -130,6 +131,7 @@ export default function DocumentosFiscais() {
 
   const [loading, setLoading] = useState(true)
   const [capturando, setCapturando] = useState(false)
+  const [buscaChave, setBuscaChave] = useState(null) // { texto, rodando, resultado }
   const [importando, setImportando] = useState(false)
   const [gerando, setGerando] = useState(false)
   const [arrastando, setArrastando] = useState(false)
@@ -283,6 +285,28 @@ export default function DocumentosFiscais() {
       alert(`Erro na captura: ${e.message}`)
     } finally {
       setCapturando(false)
+    }
+  }
+
+  // Busca notas pela chave de acesso com o certificado do escritório (autXML)
+  async function buscarPorChave() {
+    const chaves = [...new Set((buscaChave?.texto || '').replace(/[^\d\n,; ]/g, '').split(/[\n,;]+/).map((c) => c.replace(/\D/g, '')).filter((c) => c.length === 44))]
+    if (!chaves.length) { alert('Cole ao menos uma chave de acesso com 44 números (uma por linha).'); return }
+    setBuscaChave((b) => ({ ...b, rodando: true, resultado: null }))
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const resp = await fetch('/api/nfse-consultar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token}` },
+        body: JSON.stringify({ tipo: 'sefaz-chaves', chaves }),
+      })
+      const r = await resp.json()
+      if (!resp.ok) throw new Error(r.erro || 'Falha na consulta.')
+      setBuscaChave((b) => ({ ...b, rodando: false, resultado: r }))
+      carregarClientes()
+      carregarDados()
+    } catch (e) {
+      setBuscaChave((b) => ({ ...b, rodando: false, resultado: { erro: e.message } }))
     }
   }
 
@@ -580,6 +604,33 @@ export default function DocumentosFiscais() {
       onDragOver={(e) => { e.preventDefault(); setArrastando(true) }}
       onDragLeave={(e) => { if (e.currentTarget === e.target) setArrastando(false) }}
       onDrop={(e) => { e.preventDefault(); setArrastando(false); importar(e.dataTransfer.files) }}>
+      {buscaChave && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => !buscaChave.rodando && setBuscaChave(null)}>
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="font-semibold text-gray-800">Buscar nota pela chave de acesso</div>
+            <p className="text-sm text-gray-600">Usa o certificado da CARSANT. Funciona para notas que trazem o CNPJ da CARSANT no campo de autorizados a baixar o XML (autXML). A nota vai para o cliente emitente (saída) e, se o destinatário também for cliente, para as entradas dele. Até 20 chaves por vez.</p>
+            <textarea value={buscaChave.texto} onChange={(e) => setBuscaChave((b) => ({ ...b, texto: e.target.value }))} rows={4}
+              placeholder="Uma chave por linha (44 números; espaços são ignorados)" className="w-full border border-gray-200 rounded-lg p-2 text-sm font-mono" />
+            {buscaChave.resultado?.erro && <div className="text-sm text-red-600">{buscaChave.resultado.erro}</div>}
+            {buscaChave.resultado?.resultados && (
+              <div className="text-sm space-y-1">
+                {buscaChave.resultado.resultados.map((r) => (
+                  <div key={r.chave} className={r.completos ? 'text-green-700' : r.erro ? 'text-red-600' : 'text-amber-700'}>
+                    …{r.chave.slice(-12)}: {r.erro ? r.erro : r.completos ? `XML completo recebido (${r.completos})` : `${r.xMotivo || 'sem documento'} (${r.cStat || '-'})`}
+                  </div>
+                ))}
+                {buscaChave.resultado.na_fila > 0 && <div className="text-gray-600">{buscaChave.resultado.na_fila} nota(s) de CNPJ ainda não cadastrado ficaram na fila de espera.</div>}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setBuscaChave(null)} disabled={buscaChave.rodando} className="border border-gray-200 hover:bg-gray-50 text-sm px-3 py-2 rounded-lg">Fechar</button>
+              <button onClick={buscarPorChave} disabled={buscaChave.rodando} className="inline-flex items-center gap-2 bg-brand-600 hover:bg-brand-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
+                {buscaChave.rodando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />} Buscar na SEFAZ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {arrastando && (
         <div className="absolute inset-0 z-20 bg-brand-50/90 border-4 border-dashed border-brand-400 rounded-xl flex items-center justify-center pointer-events-none">
@@ -601,6 +652,11 @@ export default function DocumentosFiscais() {
             title={clienteAtual?.temCertificado ? 'Buscar agora as notas na SEFAZ com o certificado deste cliente' : 'Cliente sem certificado próprio — as notas chegam pela captura do escritório (autXML)'}
             className="inline-flex items-center gap-2 border border-gray-200 hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg disabled:opacity-50">
             {capturando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} Capturar agora
+          </button>
+          <button onClick={() => setBuscaChave({ texto: '' })}
+            title="Baixar o XML pela chave de acesso com o certificado do escritório (notas com o CNPJ da CARSANT no autXML)"
+            className="inline-flex items-center gap-2 border border-gray-200 hover:bg-gray-50 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg">
+            <KeySquare className="w-4 h-4" /> Buscar por chave
           </button>
           <input ref={inputRef} type="file" accept=".csv,.xml,.zip,text/csv,text/xml,application/zip" multiple className="hidden" onChange={(e) => importar(e.target.files)} />
           <button onClick={() => inputRef.current?.click()} disabled={importando || !clienteAtual}
