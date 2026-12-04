@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { consultarNfseServicoPrestado, consultarNfsePorFaixa } from './_webiss-nfse.js';
 import { buscarPerfil, ERRO_VERIFICAR_PERMISSAO } from './_perfil.js';
+import { salvarCertificados, salvarSenhasPortal, verSenhaPortal } from './_cofre.js';
 import { consultarDistDFe, capturarCliente, recuperarLacuna, manifestarCiencia, manifestar, rotinaFiscal } from './_sefaz-dfe.js';
 
 // Consulta NFS-e já emitidas pela CARSANT no WebISS. Só um gestor
@@ -100,6 +101,29 @@ export default async function handler(req, res) {
       return res.status(200).json(r);
     } catch (e) {
       return res.status(502).json({ ok: false, etapa: e.etapa || 'lacuna', erro: e.message, code: e.code });
+    }
+  }
+
+  // Cofre fiscal: certificados A1 (PEMs lidos no navegador) e senhas de portais — só gestor
+  if (req.body?.tipo === 'cofre-certificados') {
+    try {
+      return res.status(200).json(await salvarCertificados(admin, req.body.itens));
+    } catch (e) {
+      return res.status(400).json({ ok: false, erro: e.message });
+    }
+  }
+  if (req.body?.tipo === 'cofre-senhas') {
+    try {
+      return res.status(200).json(await salvarSenhasPortal(admin, req.body.itens));
+    } catch (e) {
+      return res.status(400).json({ ok: false, erro: e.message });
+    }
+  }
+  if (req.body?.tipo === 'cofre-ver-senha') {
+    try {
+      return res.status(200).json(await verSenhaPortal(admin, { clienteId: req.body.cliente_id, usuarioId: userData.user.id }));
+    } catch (e) {
+      return res.status(400).json({ ok: false, erro: e.message });
     }
   }
 

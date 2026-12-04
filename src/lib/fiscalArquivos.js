@@ -109,3 +109,75 @@ export async function salvarComEscolha(blob, nome, { descricao = 'Arquivo', mime
   setTimeout(() => URL.revokeObjectURL(url), 2000)
   return true
 }
+
+// ---------- Leitura de planilha (.xlsx ou .csv) como matriz de textos ----------
+function letraParaIndice(ref) {
+  const m = String(ref).match(/^([A-Z]+)/)
+  if (!m) return 0
+  let n = 0
+  for (const ch of m[1]) n = n * 26 + (ch.charCodeAt(0) - 64)
+  return n - 1
+}
+
+export async function lerPlanilha(arquivo) {
+  const nome = arquivo.name.toLowerCase()
+  const buf = await arquivo.arrayBuffer()
+  if (nome.endsWith('.csv') || nome.endsWith('.txt')) {
+    let texto = new TextDecoder('utf-8').decode(buf)
+    if (texto.includes('�')) texto = new TextDecoder('windows-1252').decode(buf)
+    texto = texto.replace(/^﻿/, '')
+    const primeira = texto.split(/\r?\n/)[0] || ''
+    const sep = (primeira.match(/;/g) || []).length >= (primeira.match(/,/g) || []).length ? ';' : ','
+    return texto.split(/\r?\n/).filter((l) => l.trim()).map((l) => {
+      const out = []
+      let atual = '', aspas = false
+      for (let i = 0; i < l.length; i++) {
+        const c = l[i]
+        if (c === '"') { if (aspas && l[i + 1] === '"') { atual += '"'; i++ } else aspas = !aspas }
+        else if (c === sep && !aspas) { out.push(atual.trim()); atual = '' }
+        else atual += c
+      }
+      out.push(atual.trim())
+      return out
+    })
+  }
+  if (!nome.endsWith('.xlsx')) throw new Error('Use uma planilha .xlsx ou .csv (se for .xls antigo, salve como .xlsx no Excel).')
+  const { default: JSZip } = await import('jszip')
+  const z = await JSZip.loadAsync(buf)
+  const parser = new DOMParser()
+  const xml = async (p) => { const f = z.file(p); return f ? parser.parseFromString(await f.async('string'), 'application/xml') : null }
+  const wb = await xml('xl/workbook.xml')
+  const rels = await xml('xl/_rels/workbook.xml.rels')
+  const primeira = wb?.getElementsByTagName('sheet')[0]
+  const rid = primeira?.getAttribute('r:id')
+  let alvo = 'worksheets/sheet1.xml'
+  for (const r of rels ? Array.from(rels.getElementsByTagName('Relationship')) : []) if (r.getAttribute('Id') === rid) alvo = r.getAttribute('Target')
+  const caminho = alvo.startsWith('/') ? alvo.slice(1) : `xl/${alvo.replace(/^\.\//, '')}`
+  const ss = await xml('xl/sharedStrings.xml')
+  const compartilhadas = ss ? Array.from(ss.getElementsByTagName('si')).map((si) => Array.from(si.getElementsByTagName('t')).map((t) => t.textContent).join('')) : []
+  const folha = await xml(caminho)
+  if (!folha) throw new Error('Não encontrei a primeira aba da planilha.')
+  const linhas = []
+  for (const row of Array.from(folha.getElementsByTagName('row'))) {
+    const l = []
+    for (const c of Array.from(row.getElementsByTagName('c'))) {
+      const i = letraParaIndice(c.getAttribute('r') || '')
+      const t = c.getAttribute('t')
+      let v = ''
+      if (t === 's') v = compartilhadas[Number(c.getElementsByTagName('v')[0]?.textContent)] ?? ''
+      else if (t === 'inlineStr') v = Array.from(c.getElementsByTagName('t')).map((x) => x.textContent).join('')
+      else v = c.getElementsByTagName('v')[0]?.textContent ?? ''
+      l[i] = String(v).trim()
+    }
+    linhas.push(Array.from(l, (x) => x ?? ''))
+  }
+  return linhas.filter((l) => l.some((x) => x))
+}
+
+// CNPJ guardado como número no Excel perde o zero à esquerda: completa para 14 dígitos
+export function normalizarCnpj(v) {
+  let d = String(v || '').replace(/\D/g, '')
+  if (/e\+?\d+/i.test(String(v))) d = String(Math.round(Number(v)))
+  if (d.length >= 12 && d.length < 14) d = d.padStart(14, '0')
+  return d
+}

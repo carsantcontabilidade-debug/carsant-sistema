@@ -11,6 +11,7 @@
 // Obs.: as Edge Functions do Supabase (Deno/rustls) não conseguem negociar
 // TLS com o Ambiente Nacional — por isso esta parte roda em Node na Vercel.
 
+import { certificadoDoCofre } from './_cofre.js';
 import https from 'https';
 import tls from 'tls';
 import http from 'http';
@@ -125,10 +126,12 @@ export function tagXml(xml, nome) {
   return m ? m[1] : null;
 }
 
-export function carregarCertificado(cnpj) {
+// Ordem: 1) variáveis CERT_/KEY_<CNPJ>_PEM da Vercel (piloto); 2) cofre do sistema (banco, criptografado)
+export async function carregarCertificado(cnpj) {
   const cert = lerPem(process.env[`CERT_${cnpj}_PEM`]);
   const key = lerPem(process.env[`KEY_${cnpj}_PEM`]);
-  return { cert, key };
+  if (cert && key) return { cert, key };
+  return certificadoDoCofre(cnpj);
 }
 
 function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU, nsuEspecifico }) {
@@ -225,9 +228,9 @@ export async function consultarDistDFe({
   nsuEspecifico = null,
 }) {
   const cnpjLimpo = String(cnpj || '').replace(/\D/g, '');
-  const { cert, key } = carregarCertificado(cnpjLimpo);
+  const { cert, key } = await carregarCertificado(cnpjLimpo);
   if (!cert || !key) {
-    const e = new Error(`Variáveis CERT_${cnpjLimpo}_PEM e/ou KEY_${cnpjLimpo}_PEM não configuradas na Vercel`);
+    const e = new Error(`Certificado do CNPJ ${cnpjLimpo} não encontrado (nem na Vercel nem no cofre do sistema)`);
     e.etapa = 'certificado';
     throw e;
   }
@@ -428,7 +431,7 @@ async function gravarLote(admin, clienteId, docs, eventos, resumo) {
 
 // Captura os documentos de UM certificado cadastrado em certificados_clientes.
 // Em homologação não altera o NSU guardado (que é o de produção).
-export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
+export async function capturarCliente(admin, { cnpj, ambiente = 'producao', limiteMs = LIMITE_TEMPO_MS }) {
   const cnpjLimpo = String(cnpj).replace(/\D/g, '');
   const amb = ambiente === 'homologacao' ? 'homologacao' : 'producao';
 
@@ -500,7 +503,7 @@ export async function capturarCliente(admin, { cnpj, ambiente = 'producao' }) {
         await admin.from('certificados_clientes').update({ ult_nsu: ultNSU }).eq('id', certRow.id);
       }
       if (r.ultNSU && r.maxNSU && r.ultNSU === r.maxNSU) break; // fila esvaziada
-      if (Date.now() - inicio > LIMITE_TEMPO_MS) break;          // continua na próxima execução
+      if (Date.now() - inicio > limiteMs) break;          // continua na próxima execução
     }
 
     await admin.from('captura_logs').insert({
@@ -679,8 +682,8 @@ export async function manifestar(admin, { cnpj, chaves, ambiente = 'producao', t
     .from('certificados_clientes').select('cliente_id').eq('cnpj', cnpjLimpo).maybeSingle();
   if (!certRow) throw new Error('Certificado não cadastrado para o CNPJ ' + cnpjLimpo);
 
-  const { cert, key } = carregarCertificado(cnpjLimpo);
-  if (!cert || !key) throw new Error('Certificado não configurado na Vercel para ' + cnpjLimpo);
+  const { cert, key } = await carregarCertificado(cnpjLimpo);
+  if (!cert || !key) throw new Error('Certificado não encontrado (Vercel/cofre) para ' + cnpjLimpo);
 
   const amb = ambiente === 'homologacao' ? 'homologacao' : 'producao';
   const tpAmb = amb === 'producao' ? '1' : '2';
@@ -795,23 +798,33 @@ export async function cienciaAutomatica(admin, { cnpj, diasLimite = 9 }) {
 }
 
 export async function rotinaFiscal(admin) {
+  // Vários clientes numa execução de até 60s: quem foi capturado há mais tempo vai primeiro;
+  // o que não couber fica para a próxima execução (3x ao dia).
+  const inicioRotina = Date.now();
+  const ORCAMENTO_MS = 48000;
   const { data: certs, error } = await admin
-    .from('certificados_clientes').select('cnpj').eq('status', 'ativo');
+    .from('certificados_clientes').select('cnpj, ultima_captura_em').eq('status', 'ativo')
+    .order('ultima_captura_em', { ascending: true, nullsFirst: true });
   if (error) throw new Error('Erro lendo certificados: ' + error.message);
   const saida = [];
   for (const c of certs || []) {
+    const restante = ORCAMENTO_MS - (Date.now() - inicioRotina);
+    if (restante < 10000) { saida.push({ cnpj: c.cnpj, adiado: 'sem tempo nesta execução' }); continue; }
     const item = { cnpj: c.cnpj };
     try {
-      const cap = await capturarCliente(admin, { cnpj: c.cnpj, ambiente: 'producao' });
+      const cap = await capturarCliente(admin, { cnpj: c.cnpj, ambiente: 'producao', limiteMs: Math.min(LIMITE_TEMPO_MS, restante - 8000) });
       item.captura = cap.aguardando ? cap.mensagem : { cStat: cap.cStat, documentos: cap.documentos, eventos: cap.eventos };
     } catch (e) {
       item.erroCaptura = e.message;
     }
-    try {
-      item.ciencia = await cienciaAutomatica(admin, { cnpj: c.cnpj });
-    } catch (e) {
-      item.erroCiencia = e.message;
+    if (ORCAMENTO_MS - (Date.now() - inicioRotina) > 6000) {
+      try {
+        item.ciencia = await cienciaAutomatica(admin, { cnpj: c.cnpj });
+      } catch (e) {
+        item.erroCiencia = e.message;
+      }
     }
+    await admin.from('certificados_clientes').update({ ultima_captura_em: new Date().toISOString() }).eq('cnpj', c.cnpj);
     saida.push(item);
   }
   let tarefasPortal = null;

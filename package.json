@@ -16,6 +16,7 @@
     "jszip": "^3.10.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.383.0",
+    "node-forge": "^1.4.4",
     "nodemailer": "^6.9.13",
     "pdf-parse": "^1.1.1",
     "pdfjs-dist": "^6.1.200",
