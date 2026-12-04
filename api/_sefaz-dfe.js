@@ -159,7 +159,7 @@ function montarEnvelope({ tpAmb, cUFAutor, cnpj, ultNSU, nsuEspecifico, chave })
   );
 }
 
-function postSoap(url, envelope, agent) {
+function postSoap(url, envelope, agent, action) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = https.request(
@@ -170,7 +170,7 @@ function postSoap(url, envelope, agent) {
         agent,
         timeout: 30000,
         headers: {
-          'Content-Type': 'application/soap+xml; charset=utf-8',
+          'Content-Type': `application/soap+xml; charset=utf-8${action ? `; action="${action}"` : ''}`,
           'Content-Length': Buffer.byteLength(envelope),
         },
       },
@@ -190,11 +190,11 @@ function postSoap(url, envelope, agent) {
 
 // POST SOAP com mTLS. Se a SEFAZ não enviar a cadeia completa, descobre a AC
 // emissora pelo AIA, valida até uma raiz confiável e tenta de novo.
-async function postSoapSeguro(url, envelope, { cert, key }) {
+export async function postSoapSeguro(url, envelope, { cert, key }, action) {
   const novoAgent = () => new https.Agent({ cert, key, ca: [...CA_CONFIAVEIS, ...CA_EXTRAS], keepAlive: false });
   const errosCadeia = ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_GET_ISSUER_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'];
   try {
-    return { resp: await postSoap(url, envelope, novoAgent()) };
+    return { resp: await postSoap(url, envelope, novoAgent(), action) };
   } catch (err) {
     if (!errosCadeia.includes(err.code)) {
       const e = new Error(err.message);
@@ -208,7 +208,7 @@ async function postSoapSeguro(url, envelope, { cert, key }) {
       diagnostico.cadeia_servidor = await lerCadeiaServidor(host, cert, key);
       const ultimo = diagnostico.cadeia_servidor[diagnostico.cadeia_servidor.length - 1];
       if (ultimo?.aia) diagnostico.acs_baixadas = await completarCadeia(ultimo.aia);
-      return { resp: await postSoap(url, envelope, novoAgent()), diagnostico };
+      return { resp: await postSoap(url, envelope, novoAgent(), action), diagnostico };
     } catch (err2) {
       const e = new Error(err2.message);
       e.etapa = 'conexao_tls_cadeia';
@@ -385,7 +385,7 @@ export function interpretarDocumento({ nsu, schema, xml, cnpjCliente }) {
   return { tipo: 'ignorado', schema: s };
 }
 
-async function gravarLote(admin, clienteId, docs, eventos, resumo, papel = 'destinatario') {
+export async function gravarLote(admin, clienteId, docs, eventos, resumo, papel = 'destinatario') {
   const agora = new Date().toISOString();
   // Dedup dentro do lote (fica a versão mais completa)
   const porChave = new Map();

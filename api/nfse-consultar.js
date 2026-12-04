@@ -136,6 +136,95 @@ export default async function handler(req, res) {
     }
   }
 
+  // ---------- Emissor próprio (NF-e / NFC-e em lote) ----------
+  if (String(req.body?.tipo || '').startsWith('emissao-')) {
+    try {
+      const em = await import('./_emissor-nfe.js');
+      const b = req.body;
+      const clienteId = b.cliente_id;
+      if (!clienteId) return res.status(400).json({ ok: false, erro: 'Informe o cliente.' });
+      if (b.tipo === 'emissao-config-ler') {
+        const [{ data: cfg }, { data: produtos }, { data: ult }, { data: cli }] = await Promise.all([
+          admin.from('emissao_config').select('*').eq('cliente_id', clienteId).maybeSingle(),
+          admin.from('emissao_produtos').select('*').eq('cliente_id', clienteId).order('nome_origem'),
+          admin.from('documentos_fiscais').select('xml').eq('cliente_id', clienteId).eq('papel', 'emitente').eq('situacao_xml', 'completo').order('data_emissao', { ascending: false }).limit(1),
+          admin.from('clientes').select('nome, cnpj, regime').eq('id', clienteId).maybeSingle(),
+        ]);
+        // Sugestão do emitente a partir da última nota emitida pelo cliente
+        let sugestao = null;
+        const x = ult?.[0]?.xml;
+        if (x) {
+          const t = (blk, n) => (String(blk || '').match(new RegExp(`<${n}>([^<]*)</${n}>`)) || [])[1] || '';
+          const emit = (x.match(/<emit>[\s\S]*?<\/emit>/) || [])[0] || '';
+          const det = (x.match(/<det [\s\S]*?<\/det>/) || [])[0] || '';
+          sugestao = {
+            emitente: { cnpj: t(emit, 'CNPJ'), xNome: t(emit, 'xNome'), xFant: t(emit, 'xFant'), xLgr: t(emit, 'xLgr'), nro: t(emit, 'nro'), xCpl: t(emit, 'xCpl'), xBairro: t(emit, 'xBairro'), cMun: t(emit, 'cMun'), xMun: t(emit, 'xMun'), uf: t(emit, 'UF'), cep: t(emit, 'CEP'), fone: t(emit, 'fone'), ie: t(emit, 'IE') },
+            crt: t(emit, 'CRT'), ncm_padrao: t(det, 'NCM'), cfop_padrao: t(det, 'CFOP'), csosn: t(det, 'CSOSN'), prod_descricao: t(det, 'xProd'),
+          };
+        }
+        const contagem = {};
+        for (const st of ['pendente', 'emitindo', 'emitida', 'rejeitada', 'ignorada']) {
+          const { count } = await admin.from('vendas_importadas').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId).eq('status', st);
+          contagem[st] = count || 0;
+        }
+        const cnpj = String(cfg?.emitente?.cnpj || cli?.cnpj || '').replace(/\D/g, '');
+        return res.status(200).json({
+          ok: true, config: cfg, produtos: produtos || [], sugestao, cliente: cli, contagem,
+          segredos: { csc_producao: !!process.env[`NFCE_CSC_${cnpj}`], csc_homologacao: !!process.env[`NFCE_CSC_${cnpj}_HOMOLOG`], variavel: `NFCE_CSC_${cnpj}` },
+        });
+      }
+      if (b.tipo === 'emissao-config-salvar') {
+        const permitidos = ['modelo', 'modelo_com_cpf', 'ambiente', 'serie_nfce', 'serie_nfe', 'ind_pres', 'ind_pres_nfe', 'crt', 'nat_op', 'cfop_padrao', 'ncm_padrao', 'csosn', 'unidade', 'cst_pis', 'cst_cofins', 'icms_cst', 'icms_aliq', 'pis_aliq', 'cofins_aliq', 't_pag', 'x_pag', 'csc_id', 'intermediador_cnpj', 'intermediador_id', 'inf_cpl', 'emitente', 'prod_codigo', 'prod_descricao'];
+        const linha = { cliente_id: clienteId, atualizado_em: new Date().toISOString() };
+        for (const k of permitidos) if (b.config && k in b.config) linha[k] = b.config[k];
+        const { error } = await admin.from('emissao_config').upsert(linha, { onConflict: 'cliente_id' });
+        if (error) throw new Error(error.message);
+        if (Array.isArray(b.produtos)) {
+          const prods = b.produtos.filter((p) => p.nome_origem && p.descricao && p.ncm).map((p) => ({
+            cliente_id: clienteId, nome_origem: String(p.nome_origem), codigo: String(p.codigo || '1'), descricao: String(p.descricao), ncm: String(p.ncm).replace(/\D/g, ''), cfop: p.cfop ? String(p.cfop) : null, unidade: p.unidade || 'UN',
+          }));
+          if (prods.length) {
+            const { error: e2 } = await admin.from('emissao_produtos').upsert(prods, { onConflict: 'cliente_id,nome_origem' });
+            if (e2) throw new Error(e2.message);
+          }
+        }
+        return res.status(200).json({ ok: true });
+      }
+      if (b.tipo === 'emissao-importar') {
+        const linhas = (b.vendas || []).slice(0, 5000).map((v) => ({
+          cliente_id: clienteId, origem: String(b.origem || 'leona'), venda_id: String(v.venda_id), data_venda: v.data_venda || null,
+          produto: v.produto ? String(v.produto).slice(0, 200) : null, valor: Number(v.valor),
+          comprador_nome: v.comprador_nome ? String(v.comprador_nome).slice(0, 120) : null,
+          comprador_cpf: v.comprador_cpf ? String(v.comprador_cpf).replace(/\D/g, '') : null,
+          comprador_endereco: v.comprador_endereco || null,
+        })).filter((v) => v.venda_id && v.valor > 0);
+        let novas = 0;
+        for (let i = 0; i < linhas.length; i += 500) {
+          const { data, error } = await admin.from('vendas_importadas').upsert(linhas.slice(i, i + 500), { onConflict: 'cliente_id,origem,venda_id', ignoreDuplicates: true }).select('id');
+          if (error) throw new Error(error.message);
+          novas += data?.length || 0;
+        }
+        return res.status(200).json({ ok: true, recebidas: linhas.length, novas, ja_existiam: linhas.length - novas });
+      }
+      if (b.tipo === 'emissao-status') {
+        const { data: cfg } = await admin.from('emissao_config').select('emitente, modelo, ambiente').eq('cliente_id', clienteId).maybeSingle();
+        return res.status(200).json({ ok: true, ...(await em.statusServico({ cnpj: cfg?.emitente?.cnpj, modelo: b.modelo || cfg?.modelo || '65', ambiente: b.ambiente || cfg?.ambiente })) });
+      }
+      if (b.tipo === 'emissao-emitir') {
+        return res.status(200).json({ ok: true, ...(await em.emitirLote(admin, { clienteId, ids: b.ids, max: Math.min(Number(b.max) || 20, 40) })) });
+      }
+      if (b.tipo === 'emissao-ignorar') {
+        const { error } = await admin.from('vendas_importadas').update({ status: b.desfazer ? 'pendente' : 'ignorada' })
+          .eq('cliente_id', clienteId).in('id', (b.ids || []).slice(0, 1000)).in('status', b.desfazer ? ['ignorada'] : ['pendente', 'rejeitada']);
+        if (error) throw new Error(error.message);
+        return res.status(200).json({ ok: true });
+      }
+      return res.status(400).json({ ok: false, erro: 'Ação de emissão desconhecida.' });
+    } catch (e) {
+      return res.status(502).json({ ok: false, erro: e.message, etapa: e.etapa, code: e.code });
+    }
+  }
+
   if (req.body?.tipo === 'email-xml-ler') {
     try {
       const { lerCaixaXml } = await import('./_email-xml.js');

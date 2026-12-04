@@ -25,6 +25,7 @@ const Configuracoes = lazy(() => import('./pages/Configuracoes'))
 const Certidoes = lazy(() => import('./pages/Certidoes'))
 const DocumentosFiscais = lazy(() => import('./pages/DocumentosFiscais'))
 const CofreFiscal = lazy(() => import('./pages/CofreFiscal'))
+const EmissaoLote = lazy(() => import('./pages/EmissaoLote'))
 const DefinirSenha = lazy(() => import('./pages/DefinirSenha'))
 const PortalLogin = lazy(() => import('./pages/portal/PortalLogin'))
 const PortalDefinirSenha = lazy(() => import('./pages/portal/PortalDefinirSenha'))
@@ -128,6 +129,7 @@ export default function App() {
           <Route path="certidoes" element={<Certidoes />} />
           <Route path="documentos-fiscais" element={<GestorRoute><DocumentosFiscais /></GestorRoute>} />
           <Route path="cofre-fiscal" element={<GestorRoute><CofreFiscal /></GestorRoute>} />
+          <Route path="emissao-lote" element={<GestorRoute><EmissaoLote /></GestorRoute>} />
         </Route>
         <Route path="*" element={<Navigate to="/dashboard" />} />
       </Routes>
