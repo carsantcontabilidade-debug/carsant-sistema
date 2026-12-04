@@ -354,6 +354,7 @@ export function interpretarDocumento({ nsu, schema, xml, cnpjCliente }) {
         cnpj_emitente: tagXml(emit, 'CNPJ') || tagXml(emit, 'CPF') || k.cnpjEmitente,
         nome_emitente: tagXml(emit, 'xNome'),
         cnpj_destinatario: tagXml(dest, 'CNPJ') || tagXml(dest, 'CPF') || cnpjCliente,
+        nome_destinatario: tagXml(dest, 'xNome'),
         data_emissao: tagXml(ide, 'dhEmi') || tagXml(ide, 'dEmi'),
         valor_total: numeroOuNull(tagXml(icmsTot, 'vNF')),
         competencia: competenciaDe(tagXml(ide, 'dhEmi') || tagXml(ide, 'dEmi')),
@@ -437,7 +438,7 @@ async function gravarLote(admin, clienteId, docs, eventos, resumo, papel = 'dest
 // Certificado do ESCRITÓRIO (CARSANT): recebe as notas em que o CNPJ do escritório foi
 // autorizado (autXML) pelos clientes. Cada nota vai para o cliente emitente (SAÍDA) e,
 // se o destinatário também for cliente, para ele (ENTRADA). Notas de quem não é cliente são ignoradas.
-async function gravarLoteEscritorio(admin, docs, eventos, resumo) {
+export async function gravarLoteEscritorio(admin, docs, eventos, resumo) {
   const pendentes = []; // notas de CNPJs que ainda não são clientes: ficam guardadas (fila de espera)
   const { data: clientes, error } = await admin.from('clientes').select('id, cnpj');
   if (error) throw new Error('Erro lendo clientes: ' + error.message);
@@ -931,13 +932,22 @@ export async function rotinaFiscal(admin) {
     await admin.from('certificados_clientes').update({ ultima_captura_em: new Date().toISOString() }).eq('cnpj', c.cnpj);
     saida.push(item);
   }
+  let caixaXml = null;
+  if (ORCAMENTO_MS + 5000 - (Date.now() - inicioRotina) > 12000) {
+    try {
+      const { lerCaixaXml } = await import('./_email-xml.js');
+      caixaXml = await lerCaixaXml(admin, { limiteMs: Math.min(25000, ORCAMENTO_MS + 5000 - (Date.now() - inicioRotina) - 5000) });
+    } catch (e) {
+      caixaXml = { erro: e.message };
+    }
+  }
   let tarefasPortal = null;
   try {
     tarefasPortal = await gerarTarefasPortal(admin);
   } catch (e) {
     tarefasPortal = { erro: e.message };
   }
-  return { ok: true, executado_em: new Date().toISOString(), clientes: saida, tarefasPortal, fila };
+  return { ok: true, executado_em: new Date().toISOString(), clientes: saida, tarefasPortal, fila, caixaXml };
 }
 
 // Dias 01 e 02 (horário da Bahia): cria, para cada cliente com certificado ativo, a tarefa

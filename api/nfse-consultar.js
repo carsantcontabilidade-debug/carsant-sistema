@@ -136,6 +136,15 @@ export default async function handler(req, res) {
     }
   }
 
+  if (req.body?.tipo === 'email-xml-ler') {
+    try {
+      const { lerCaixaXml } = await import('./_email-xml.js');
+      return res.status(200).json(await lerCaixaXml(admin, { limiteMs: 40000 }));
+    } catch (e) {
+      return res.status(502).json({ ok: false, erro: e.message });
+    }
+  }
+
   if (req.body?.tipo === 'fila-atribuir') {
     try {
       return res.status(200).json(await atribuirPendentes(admin));

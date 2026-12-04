@@ -608,7 +608,7 @@ export default function DocumentosFiscais() {
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => !buscaChave.rodando && setBuscaChave(null)}>
           <div className="bg-white rounded-xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
             <div className="font-semibold text-gray-800">Buscar nota pela chave de acesso</div>
-            <p className="text-sm text-gray-600">Usa o certificado da CARSANT. Funciona para notas que trazem o CNPJ da CARSANT no campo de autorizados a baixar o XML (autXML). A nota vai para o cliente emitente (saída) e, se o destinatário também for cliente, para as entradas dele. Até 20 chaves por vez.</p>
+            <p className="text-sm text-gray-600">Usa o certificado da CARSANT. Atenção: a SEFAZ só entrega por chave para emitente ou destinatário — notas em que a CARSANT aparece apenas como autorizada (autXML) chegam pela captura automática (3x ao dia, 1 a 2 horas após a emissão), não por aqui. Só NF-e modelo 55. Até 20 chaves por vez.</p>
             <textarea value={buscaChave.texto} onChange={(e) => setBuscaChave((b) => ({ ...b, texto: e.target.value }))} rows={4}
               placeholder="Uma chave por linha (44 números; espaços são ignorados)" className="w-full border border-gray-200 rounded-lg p-2 text-sm font-mono" />
             {buscaChave.resultado?.erro && <div className="text-sm text-red-600">{buscaChave.resultado.erro}</div>}
