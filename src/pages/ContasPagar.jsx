@@ -329,7 +329,7 @@ export default function ContasPagar() {
               <button onClick={() => setModalOpen(false)} className="btn-ghost p-2"><X className="w-5 h-5"/></button>
             </div>
             <div className="modal-body space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="form-group col-span-2"><label className="form-label">Descrição *</label><input className="input" value={form.descricao} onChange={e => setForm(f=>({...f,descricao:e.target.value}))} placeholder="Ex: Aluguel sala comercial"/></div>
                 <div className="form-group"><label className="form-label">Categoria</label><select className="select" value={form.categoria} onChange={e => setForm(f=>({...f,categoria:e.target.value}))}><option value="">Selecione...</option>{CATEGORIAS.map(c=><option key={c}>{c}</option>)}</select></div>
                 <div className="form-group"><label className="form-label">Valor (R$)</label><input type="number" className="input" value={form.valor} onChange={e => setForm(f=>({...f,valor:e.target.value}))}/></div>
@@ -396,7 +396,7 @@ export default function ContasPagar() {
               {arquivoImportado && !analisando && (
                 <>
                   <p className="text-xs text-gray-500 border-t border-gray-100 pt-3">Confira os dados abaixo antes de salvar — a leitura automática pode não ser perfeita.</p>
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="form-group col-span-2"><label className="form-label">Descrição *</label><input className="input" value={formImportar.descricao} onChange={e => setFormImportar(f=>({...f,descricao:e.target.value}))} /></div>
                     <div className="form-group"><label className="form-label">Categoria</label><select className="select" value={formImportar.categoria} onChange={e => setFormImportar(f=>({...f,categoria:e.target.value}))}><option value="">Selecione...</option>{CATEGORIAS.map(c=><option key={c}>{c}</option>)}</select></div>
                     <div className="form-group"><label className="form-label">Valor (R$)</label><input type="number" className="input" value={formImportar.valor} onChange={e => setFormImportar(f=>({...f,valor:e.target.value}))}/></div>

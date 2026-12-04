@@ -354,7 +354,7 @@ export default function Agenda() {
               <button onClick={() => setModalOpen(false)} className="btn-ghost p-2"><X className="w-5 h-5"/></button>
             </div>
             <div className="modal-body space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="form-group col-span-2"><label className="form-label">Título *</label><input className="input" value={form.titulo} onChange={e => setForm(f=>({...f,titulo:e.target.value}))} placeholder="Ex: Reunião com cliente"/></div>
                 <div className="form-group"><label className="form-label">Data</label><input type="date" className="input" value={form.data} onChange={e => setForm(f=>({...f,data:e.target.value}))}/></div>
                 <div className="form-group"><label className="form-label">Horário</label><input type="time" className="input" value={form.hora} onChange={e => setForm(f=>({...f,hora:e.target.value}))}/></div>

@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { buscarPerfil, ERRO_VERIFICAR_PERMISSAO } from './_perfil.js';
 
 // Gera rascunhos de e-mail com IA (Google Gemini, plano gratuito) para a
 // aba "E-mails com IA" em Atendimento.jsx. A chave da API fica só aqui no
@@ -6,6 +7,7 @@ import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.VITE_SUPABASE_ANON_KEY;
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 // A disponibilidade de modelos do Gemini pra contas novas muda com
 // frequência (2.5-flash-lite e 2.5-flash já foram recusados como "no
@@ -44,6 +46,11 @@ export default async function handler(req, res) {
   if (userError || !userData?.user) {
     return res.status(401).json({ error: 'Sessão inválida.' });
   }
+  // Só a equipe (quem tem perfil) usa o gerador de e-mail — contas do Portal do Cliente não.
+  const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const { perfil, falha } = await buscarPerfil(admin, userData.user.id);
+  if (falha) return res.status(503).json({ error: ERRO_VERIFICAR_PERMISSAO });
+  if (!perfil) return res.status(403).json({ error: 'Apenas a equipe pode gerar e-mails.' });
 
   const { template, cliente, contexto } = req.body || {};
   const montarPrompt = PROMPTS[template];

@@ -874,7 +874,7 @@ export default function NfseEmitir() {
 
               {clienteEmissaoId && (
                 <>
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div className="form-group">
                       <label className="form-label">Valor dos Serviços (R$)</label>
                       <input type="number" step="0.01" className="input" value={valorEmissao} onChange={(e) => setValorEmissao(e.target.value)} />
@@ -973,7 +973,7 @@ export default function NfseEmitir() {
                 <span>A nota atual será <strong>cancelada</strong> e uma nova NFS-e será emitida com os dados abaixo.</span>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="form-group">
                   <label className="form-label">Competência</label>
                   <input type="date" className="input" value={formSubstituir.competencia} onChange={(e) => setFormSubstituir((f) => ({ ...f, competencia: e.target.value }))} />
@@ -990,7 +990,7 @@ export default function NfseEmitir() {
 
               <div className="border-t border-gray-100 pt-4">
                 <h3 className="text-sm font-semibold text-gray-900 mb-3">Tomador</h3>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="form-group">
                     <label className="form-label">Nome / Razão social</label>
                     <input className="input" value={formSubstituir.tomadorNome} onChange={(e) => setFormSubstituir((f) => ({ ...f, tomadorNome: e.target.value }))} />
@@ -1067,7 +1067,7 @@ export default function NfseEmitir() {
       </div>
 
       <form onSubmit={emitir} className="card p-5 space-y-4">
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="form-group">
             <label className="form-label">Número do RPS (vazio = automático)</label>
             <input className="input" value={form.rpsNumero} onChange={e => setForm(f => ({ ...f, rpsNumero: e.target.value }))} placeholder="automático" />
@@ -1093,7 +1093,7 @@ export default function NfseEmitir() {
 
         <div className="border-t border-gray-100 pt-4">
           <h3 className="text-sm font-semibold text-gray-900 mb-3">Tomador (dados fictícios para teste)</h3>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="form-group">
               <label className="form-label">Nome / Razão social</label>
               <input className="input" value={form.tomadorNome} onChange={e => setForm(f => ({ ...f, tomadorNome: e.target.value }))} />
@@ -1191,7 +1191,7 @@ export default function NfseEmitir() {
           </div>
 
           {consulta.tipo === 'porFaixa' ? (
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="form-group">
                 <label className="form-label">Número inicial</label>
                 <input className="input" value={consulta.numeroInicial} onChange={e => setConsulta(c => ({ ...c, numeroInicial: e.target.value.replace(/\D/g, '') }))} />
@@ -1202,7 +1202,7 @@ export default function NfseEmitir() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="form-group">
                 <label className="form-label">Data inicial</label>
                 <input type="date" className="input" value={consulta.dataInicial} onChange={e => setConsulta(c => ({ ...c, dataInicial: e.target.value }))} />

@@ -83,14 +83,14 @@ export default function PortalLayout() {
           </aside>
         </div>
       )}
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex-1 flex flex-col overflow-hidden min-w-0">
         <header className="lg:hidden flex items-center gap-3 px-4 py-3 bg-white border-b border-gray-200">
           <button onClick={() => setSidebarOpen(true)} className="btn-ghost p-2">
             <Menu className="w-5 h-5" />
           </button>
           <img src="/logo.png" alt="CARSANT" className="h-8 w-auto" />
         </header>
-        <main className="flex-1 overflow-y-auto">
+        <main className="flex-1 overflow-auto min-w-0">
           <Outlet />
         </main>
       </div>

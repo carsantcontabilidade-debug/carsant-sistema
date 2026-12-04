@@ -710,7 +710,7 @@ export default function Comunicacao() {
       {/* Modal — Nova conversa (staff inicia o chat) */}
       {novaConversaAberta && (
         <div className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-lg font-bold text-gray-800">Nova conversa</h2>
@@ -785,7 +785,7 @@ export default function Comunicacao() {
                   <button onClick={() => setModalAberto(false)} className="text-gray-400 hover:text-gray-600 text-2xl leading-none">×</button>
                 </div>
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="text-xs text-gray-500 uppercase tracking-wide">Cliente</label>
                       <p className="font-medium text-gray-800 mt-1">{comunicacaoAtual.clientes?.nome}</p>

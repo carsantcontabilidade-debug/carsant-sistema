@@ -17,7 +17,6 @@ const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const BACKUP_EMAIL_TO = process.env.BACKUP_EMAIL_TO || 'carsantcontabilidade@gmail.com';
 
 function ehChamadaDoCron(req) {
-  if (req.headers['x-vercel-cron']) return true;
   if (process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`) return true;
   return false;
 }

@@ -674,7 +674,7 @@ export default function Clientes() {
               <button onClick={() => setModalOpen(false)} className="btn-ghost p-2"><X className="w-5 h-5" /></button>
             </div>
             <div className="modal-body space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="form-group col-span-2">
                   <label className="form-label">Nome / Razão social *</label>
                   <input className="input" value={form.nome} onChange={e => setForm(f => ({...f, nome: e.target.value}))} placeholder="Nome completo ou razão social" />
@@ -744,7 +744,7 @@ export default function Clientes() {
               {/* Endereço */}
               <div className="border-t border-gray-100 pt-4">
                 <h3 className="text-sm font-semibold text-gray-900 mb-3">Endereço (necessário para emitir NFS-e)</h3>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="form-group col-span-2">
                     <label className="form-label">Logradouro</label>
                     <input className="input" value={form.logradouro} onChange={e => setForm(f => ({...f, logradouro: e.target.value}))} placeholder="Rua/Avenida" />

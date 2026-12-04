@@ -184,7 +184,7 @@ export default function Atendimento() {
 
       {aba === 'email' && (
         <div>
-          <div className="grid grid-cols-3 gap-3 mb-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
             {TEMPLATES.map(t => (
               <div key={t.id} onClick={() => setTemplate(t.id)} className={`p-4 rounded-xl border-2 cursor-pointer transition-all ${template === t.id ? 'border-brand-400 bg-brand-50' : 'border-gray-200 bg-white hover:border-gray-300'}`}>
                 <div className="font-medium text-sm">{t.label}</div>
@@ -194,7 +194,7 @@ export default function Atendimento() {
           </div>
           {template && (
             <div className="card card-body space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="form-group">
                   <label className="form-label">Cliente</label>
                   <input className="input" list="dl-em" value={emCliente} onChange={e => setEmCliente(e.target.value)} placeholder="Nome do cliente"/>
@@ -234,7 +234,7 @@ export default function Atendimento() {
               <button onClick={() => setModalOpen(false)} className="btn-ghost p-2"><X className="w-5 h-5"/></button>
             </div>
             <div className="modal-body space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="form-group"><label className="form-label">Cliente *</label><input className="input" list="dl-at" value={form.cliente_nome} onChange={e => setForm(f=>({...f,cliente_nome:e.target.value}))}/><datalist id="dl-at">{clientes.map(c=><option key={c.id} value={c.nome}/>)}</datalist></div>
                 <div className="form-group"><label className="form-label">Canal</label><select className="select" value={form.canal} onChange={e => setForm(f=>({...f,canal:e.target.value}))}>{CANAIS.map(c=><option key={c} value={c}>{CANAL_LABEL[c]}</option>)}</select></div>
                 <div className="form-group"><label className="form-label">Data</label><input type="date" className="input" value={form.data} onChange={e => setForm(f=>({...f,data:e.target.value}))}/></div>

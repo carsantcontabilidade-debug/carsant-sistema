@@ -181,3 +181,61 @@ export function normalizarCnpj(v) {
   if (d.length >= 12 && d.length < 14) d = d.padStart(14, '0')
   return d
 }
+
+// ---------- XML de NF-e/NFC-e (procNFe) para importação ----------
+// Devolve os dados principais da nota, ou lança erro com o motivo.
+export function lerXmlNfe(texto) {
+  const d = new DOMParser().parseFromString(String(texto).replace(/^﻿/, ''), 'application/xml')
+  if (d.getElementsByTagName('parsererror').length) throw new Error('XML inválido')
+  const um = (pai, tag) => (pai ? pai.getElementsByTagName(tag)[0] : null)
+  const t = (pai, tag) => um(pai, tag)?.textContent?.trim() ?? ''
+  const infNFe = um(d, 'infNFe')
+  if (!infNFe) {
+    if (um(d, 'procEventoNFe') || um(d, 'evento')) throw new Error('arquivo de evento (não é nota)')
+    throw new Error('não é XML de NF-e')
+  }
+  const chave = String(infNFe.getAttribute('Id') || '').replace(/^NFe/, '')
+  if (!/^\d{44}$/.test(chave)) throw new Error('chave de acesso inválida')
+  const ide = um(infNFe, 'ide'), emit = um(infNFe, 'emit'), dest = um(infNFe, 'dest'), tot = um(infNFe, 'ICMSTot')
+  const prot = um(d, 'infProt')
+  const cStat = t(prot, 'cStat')
+  const dhEmi = t(ide, 'dhEmi') || (t(ide, 'dEmi') ? `${t(ide, 'dEmi')}T12:00:00-03:00` : '')
+  return {
+    chave,
+    modelo: t(ide, 'mod'),
+    numero: t(ide, 'nNF'),
+    serie: t(ide, 'serie'),
+    tpNF: t(ide, 'tpNF'),
+    dhEmi,
+    competencia: dhEmi ? dhEmi.slice(0, 7) : null,
+    cnpjEmitente: t(emit, 'CNPJ') || t(emit, 'CPF'),
+    nomeEmitente: t(emit, 'xNome'),
+    cnpjDestinatario: t(dest, 'CNPJ') || t(dest, 'CPF'),
+    nomeDestinatario: t(dest, 'xNome'),
+    valor: Number(t(tot, 'vNF')) || 0,
+    protocolo: t(prot, 'nProt') || null,
+    autorizada: ['100', '150'].includes(cStat),
+    temProtocolo: !!prot,
+    xml: String(texto).replace(/^﻿/, ''),
+  }
+}
+
+// Lê arquivos .xml soltos e .zip (com subpastas) e devolve [{ nome, texto }]
+export async function lerArquivosXml(arquivos, limite = 5000) {
+  const out = []
+  for (const f of arquivos) {
+    if (/\.xml$/i.test(f.name)) {
+      out.push({ nome: f.name, texto: await f.text() })
+    } else if (/\.zip$/i.test(f.name)) {
+      const { default: JSZip } = await import('jszip')
+      const z = await JSZip.loadAsync(await f.arrayBuffer())
+      for (const [caminho, item] of Object.entries(z.files)) {
+        if (item.dir || !/\.xml$/i.test(caminho)) continue
+        out.push({ nome: `${f.name}/${caminho}`, texto: await item.async('string') })
+        if (out.length >= limite) break
+      }
+    }
+    if (out.length >= limite) break
+  }
+  return out
+}

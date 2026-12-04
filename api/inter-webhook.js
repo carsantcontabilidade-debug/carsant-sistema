@@ -89,7 +89,7 @@ async function processarAviso(admin, aviso) {
 export default async function handler(req, res) {
   // Cron diário da Vercel (mesmo critério de api/backup.js).
   if (req.method === 'GET') {
-    const doCron = !!req.headers['x-vercel-cron'] || (process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`);
+    const doCron = !!process.env.CRON_SECRET && req.headers.authorization === `Bearer ${process.env.CRON_SECRET}`;
     if (!doCron) return res.status(401).json({ error: 'Não autorizado.' });
     try {
       const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
