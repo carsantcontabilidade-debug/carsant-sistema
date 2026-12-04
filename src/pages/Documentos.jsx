@@ -162,7 +162,7 @@ export default function Documentos() {
       </div>
 
       {/* Área principal */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col min-w-0">
         {!clienteSelecionado ? (
           <div className="flex-1 flex items-center justify-center text-gray-400">
             Selecione um cliente para ver e enviar documentos

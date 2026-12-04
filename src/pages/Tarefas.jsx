@@ -154,7 +154,7 @@ export default function Tarefas() {
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Tarefas</h1>
           <p className="text-sm text-gray-500 mt-1">{atr > 0 ? `⚠️ ${atr} em atraso · ` : ''}{tot - conc} em aberto</p>

@@ -533,7 +533,7 @@ export default function Comunicacao() {
       </div>
 
       {/* Área principal */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col min-w-0">
         {aba === "registro" ? (
           <>
             <div className="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between">

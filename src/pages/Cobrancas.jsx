@@ -1233,11 +1233,11 @@ export default function Cobrancas() {
       </div>
 
       {/* Área principal */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 flex flex-col min-w-0">
         {/* Header */}
         <div className="bg-white border-b border-gray-200 px-6 py-4">
-          <div className="flex items-center justify-between mb-4">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+            <div className="min-w-0">
               <h1 className="font-bold text-gray-800 text-xl">
                 {clienteSelecionado ? clienteSelecionado.nome : "Todas as cobranças"}
               </h1>
@@ -1248,7 +1248,7 @@ export default function Cobrancas() {
                 </p>
               )}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button onClick={sincronizarComInter} disabled={!!sincronizando} title="Reconsulta no Banco Inter todas as cobranças em aberto e corrige as que já foram pagas/canceladas" className="border border-gray-200 rounded-lg px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50">
                 {sincronizando ? `Sincronizando ${sincronizando.atual}/${sincronizando.total}...` : "🔄 Sincronizar com o Inter"}
               </button>
