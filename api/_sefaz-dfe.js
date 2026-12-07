@@ -747,10 +747,20 @@ export function montarEventoCiencia({ chave, cnpj, tpAmb, dhEvento, tipo = 'cien
   return { id, xml };
 }
 
+// Só o certificado do titular (o 1º do PEM), em base64 sem quebras: o layout da NF-e/eventos
+// aceita UM X509Certificate; certificados exportados com a cadeia da AC geravam rejeição 225.
+export function certificadoTitular(cert) {
+  const bloco = (String(cert).match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/) || [String(cert)])[0];
+  const b64 = bloco.replace(/-----(BEGIN|END) CERTIFICATE-----/g, '').replace(/\s+/g, '');
+  return { pem: `-----BEGIN CERTIFICATE-----\n${b64.match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n`, b64 };
+}
+
 export function assinarEvento(eventoXml, id, { cert, key }) {
+  const titular = certificadoTitular(cert);
   const sig = new SignedXml({
     privateKey: key,
-    publicCert: cert,
+    publicCert: titular.pem,
+    getKeyInfoContent: () => `<X509Data><X509Certificate>${titular.b64}</X509Certificate></X509Data>`,
     canonicalizationAlgorithm: 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
     signatureAlgorithm: 'http://www.w3.org/2000/09/xmldsig#rsa-sha1',
   });

@@ -9,7 +9,7 @@
 // =====================================================================
 import crypto from 'crypto';
 import { SignedXml } from 'xml-crypto';
-import { carregarCertificado, postSoapSeguro, tagXml, interpretarDocumento, gravarLote, assinarEvento } from './_sefaz-dfe.js';
+import { carregarCertificado, postSoapSeguro, tagXml, interpretarDocumento, gravarLote, assinarEvento, certificadoTitular } from './_sefaz-dfe.js';
 
 const NS = 'http://www.portalfiscal.inf.br/nfe';
 const VER_PROC = 'CARSANT-EMISSOR 1.0';
@@ -241,9 +241,11 @@ function tributos({ cfg, valor }) {
 }
 
 export function assinarNFe(xmlNFe, chave, { cert, key }) {
+  const titular = certificadoTitular(cert);
   const sig = new SignedXml({
     privateKey: key,
-    publicCert: cert,
+    publicCert: titular.pem,
+    getKeyInfoContent: () => `<X509Data><X509Certificate>${titular.b64}</X509Certificate></X509Data>`,
     canonicalizationAlgorithm: 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
     signatureAlgorithm: 'http://www.w3.org/2000/09/xmldsig#rsa-sha1',
   });
