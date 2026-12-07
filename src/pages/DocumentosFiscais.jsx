@@ -155,23 +155,35 @@ export default function DocumentosFiscais() {
     else setLoading(false)
   }
 
+  // O Supabase entrega no máximo 1.000 linhas por consulta: busca em páginas até trazer tudo.
+  async function todas(montar) {
+    const out = []
+    for (let de = 0; de < 100000; de += 1000) {
+      const { data, error } = await montar().range(de, de + 999)
+      if (error) return { data: out, error }
+      out.push(...(data || []))
+      if (!data || data.length < 1000) break
+    }
+    return { data: out }
+  }
+
   async function carregarDados() {
     setLoading(true)
     const porComp = (q) => (competencia ? q.eq('competencia', competencia) : q)
     const [re, rs, en, em, co, cf, im, sx, cs] = await Promise.all([
       supabase.from('relatorio_entradas_competencia').select('*').eq('cliente_id', clienteId).order('competencia', { ascending: false }),
       supabase.from('relatorio_saidas_competencia').select('*').eq('cliente_id', clienteId).order('competencia', { ascending: false }),
-      porComp(supabase.from('documentos_fiscais')
+      todas(() => porComp(supabase.from('documentos_fiscais')
         .select('id, chave_acesso, numero, serie, cnpj_emitente, nome_emitente, data_emissao, valor_total, competencia, situacao_xml, situacao_nfe')
-        .eq('cliente_id', clienteId).eq('papel', 'destinatario')).order('data_emissao', { ascending: false }).limit(5000),
-      porComp(supabase.from('portal_notas_sefaz').select('*').eq('cliente_id', clienteId).eq('tipo', 'emitidas'))
-        .order('data_emissao', { ascending: false }).limit(5000),
-      porComp(supabase.from('conferencia_portal_destinadas').select('*').eq('cliente_id', clienteId)).order('data_emissao', { ascending: false }).limit(5000),
+        .eq('cliente_id', clienteId).eq('papel', 'destinatario')).order('data_emissao', { ascending: false }).order('id')),
+      todas(() => porComp(supabase.from('portal_notas_sefaz').select('*').eq('cliente_id', clienteId).eq('tipo', 'emitidas'))
+        .order('data_emissao', { ascending: false }).order('chave_acesso')),
+      todas(() => porComp(supabase.from('conferencia_portal_destinadas').select('*').eq('cliente_id', clienteId)).order('data_emissao', { ascending: false }).order('chave_acesso')),
       porComp(supabase.from('relatorio_entradas_cfop').select('*').eq('cliente_id', clienteId)).order('competencia', { ascending: false }),
       supabase.from('portal_importacoes').select('*').eq('cliente_id', clienteId).order('importado_em', { ascending: false }).limit(20),
-      porComp(supabase.from('documentos_fiscais')
+      todas(() => porComp(supabase.from('documentos_fiscais')
         .select('id, chave_acesso, numero, serie, cnpj_destinatario, nome_destinatario, data_emissao, valor_total, competencia, situacao_xml, situacao_nfe, tipo_operacao')
-        .eq('cliente_id', clienteId).eq('papel', 'emitente')).order('data_emissao', { ascending: false }).limit(5000),
+        .eq('cliente_id', clienteId).eq('papel', 'emitente')).order('data_emissao', { ascending: false }).order('id')),
       porComp(supabase.from('relatorio_saidas_cfop').select('*').eq('cliente_id', clienteId)).order('competencia', { ascending: false }),
     ])
     setResumoEnt(re.data || [])

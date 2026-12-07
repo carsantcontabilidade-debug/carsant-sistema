@@ -455,7 +455,7 @@ export default function EmissaoLote() {
                   <select value={filtro} onChange={(e) => setFiltro(e.target.value)} className="border border-gray-200 rounded-lg px-2 py-1.5 text-sm">
                     {[['todas', 'Todas'], ...Object.entries(STATUS).map(([k, [r]]) => [k, r])].map(([k, r]) => <option key={k} value={k}>{r}</option>)}
                   </select>
-                  <div className="text-sm text-gray-600">{vendas.length}{vendas.length === 500 ? '+' : ''} venda(s) · {moeda(totalVendas)}</div>
+                  <div className="text-sm text-gray-600">{vendas.length === 500 ? `Mostrando as primeiras 500 de ${filtro === 'todas' ? Object.values(c).reduce((x, y) => x + y, 0) : (c[filtro] ?? '')} venda(s) · soma das 500 exibidas: ${moeda(totalVendas)}` : `${vendas.length} venda(s) · ${moeda(totalVendas)}`}</div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
