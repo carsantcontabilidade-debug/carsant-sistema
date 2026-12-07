@@ -9,7 +9,7 @@
 // =====================================================================
 import crypto from 'crypto';
 import { SignedXml } from 'xml-crypto';
-import { carregarCertificado, postSoapSeguro, tagXml, interpretarDocumento, gravarLote } from './_sefaz-dfe.js';
+import { carregarCertificado, postSoapSeguro, tagXml, interpretarDocumento, gravarLote, assinarEvento } from './_sefaz-dfe.js';
 
 const NS = 'http://www.portalfiscal.inf.br/nfe';
 const VER_PROC = 'CARSANT-EMISSOR 1.0';
@@ -22,11 +22,13 @@ export const SERVICOS = {
       autorizacao: 'https://hnfe.sefaz.ba.gov.br/webservices/NFeAutorizacao4/NFeAutorizacao4.asmx',
       status: 'https://hnfe.sefaz.ba.gov.br/webservices/NFeStatusServico4/NFeStatusServico4.asmx',
       consulta: 'https://hnfe.sefaz.ba.gov.br/webservices/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx',
+      evento: 'https://hnfe.sefaz.ba.gov.br/webservices/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx',
     },
     producao: {
       autorizacao: 'https://nfe.sefaz.ba.gov.br/webservices/NFeAutorizacao4/NFeAutorizacao4.asmx',
       status: 'https://nfe.sefaz.ba.gov.br/webservices/NFeStatusServico4/NFeStatusServico4.asmx',
       consulta: 'https://nfe.sefaz.ba.gov.br/webservices/NFeConsultaProtocolo4/NFeConsultaProtocolo4.asmx',
+      evento: 'https://nfe.sefaz.ba.gov.br/webservices/NFeRecepcaoEvento4/NFeRecepcaoEvento4.asmx',
     },
   },
   '65': {
@@ -34,6 +36,7 @@ export const SERVICOS = {
       autorizacao: 'https://nfce-homologacao.svrs.rs.gov.br/ws/NfeAutorizacao/NFeAutorizacao4.asmx',
       status: 'https://nfce-homologacao.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx',
       consulta: 'https://nfce-homologacao.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx',
+      evento: 'https://nfce-homologacao.svrs.rs.gov.br/ws/recepcaoevento/recepcaoevento4.asmx',
       qrCode: 'http://hnfe.sefaz.ba.gov.br/servicos/nfce/qrcode.aspx',
       urlChave: 'http://hinternet.sefaz.ba.gov.br/nfce/consulta',
     },
@@ -41,6 +44,7 @@ export const SERVICOS = {
       autorizacao: 'https://nfce.svrs.rs.gov.br/ws/NfeAutorizacao/NFeAutorizacao4.asmx',
       status: 'https://nfce.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx',
       consulta: 'https://nfce.svrs.rs.gov.br/ws/NfeConsulta/NfeConsulta4.asmx',
+      evento: 'https://nfce.svrs.rs.gov.br/ws/recepcaoevento/recepcaoevento4.asmx',
       qrCode: 'http://nfe.sefaz.ba.gov.br/servicos/nfce/qrcode.aspx',
       urlChave: 'http://www.sefaz.ba.gov.br/nfce/consulta',
     },
@@ -391,4 +395,36 @@ async function concluir(admin, { v, cfg, xmlAssinado, protNFe, nProt }) {
   it.registro.origem_xml = 'emissao';
   const resumo = { documentos: 0, completos: 0, resumos: 0, eventos: 0, mantidos: 0 };
   await gravarLote(admin, v.cliente_id, [it.registro], [], resumo, 'emitente');
+}
+
+// ---------------- cancelamento (evento 110111) ----------------
+export async function cancelarNota(admin, { clienteId, vendaId, justificativa }) {
+  const just = String(justificativa || '').replace(/\s+/g, ' ').trim();
+  if (just.length < 15 || just.length > 255) throw new Error('A justificativa precisa ter entre 15 e 255 caracteres.');
+  const { data: v } = await admin.from('vendas_importadas').select('*').eq('id', vendaId).eq('cliente_id', clienteId).maybeSingle();
+  if (!v) throw new Error('Venda não encontrada.');
+  if (v.status !== 'emitida' || !v.chave_acesso || !v.protocolo) throw new Error('Só é possível cancelar nota autorizada.');
+  const { data: cfg } = await admin.from('emissao_config').select('emitente').eq('cliente_id', clienteId).maybeSingle();
+  const cnpj = so(cfg?.emitente?.cnpj);
+  const { cert, key } = await carregarCertificado(cnpj);
+  if (!cert || !key) throw new Error('Certificado A1 do emitente não está no Cofre Fiscal');
+  const amb = v.ambiente === 'producao' ? 'producao' : 'homologacao';
+  const id = `ID110111${v.chave_acesso}01`;
+  const evento =
+    `<evento xmlns="${NS}" versao="1.00"><infEvento Id="${id}"><cOrgao>29</cOrgao><tpAmb>${amb === 'producao' ? '1' : '2'}</tpAmb>` +
+    `<CNPJ>${cnpj}</CNPJ><chNFe>${v.chave_acesso}</chNFe><dhEvento>${dhBahia()}</dhEvento><tpEvento>110111</tpEvento>` +
+    `<nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento><detEvento versao="1.00"><descEvento>Cancelamento</descEvento>` +
+    `<nProt>${v.protocolo}</nProt><xJust>${esc(just)}</xJust></detEvento></infEvento></evento>`;
+  const assinado = assinarEvento(evento, id, { cert, key }).replace(/^<\?xml[^>]*>\s*/, '');
+  const corpo = `<envEvento xmlns="${NS}" versao="1.00"><idLote>${Date.now().toString().slice(-15)}</idLote>${assinado}</envEvento>`;
+  const { resp } = await postSoapSeguro(SERVICOS[v.modelo][amb].evento, envelope('NFeRecepcaoEvento4', corpo), { cert, key },
+    'http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento');
+  const ret = (resp.texto.match(/<retEvento[\s\S]*?<\/retEvento>/) || [])[0] || '';
+  const cStat = tagXml(ret, 'cStat') || tagXml(resp.texto, 'cStat');
+  const xMotivo = tagXml(ret, 'xMotivo') || tagXml(resp.texto, 'xMotivo');
+  if (!['135', '136', '155'].includes(cStat)) throw new Error(`SEFAZ não cancelou: ${cStat || resp.status} - ${xMotivo || String(resp.texto).slice(0, 200)}`);
+  const nProtCanc = tagXml(ret, 'nProt');
+  await admin.from('vendas_importadas').update({ status: 'cancelada', motivo: `Cancelada (prot. ${nProtCanc}): ${just}`.slice(0, 500) }).eq('id', v.id);
+  await admin.from('documentos_fiscais').update({ situacao_nfe: '3' }).eq('chave_acesso', v.chave_acesso);
+  return { cStat, xMotivo, protocolo: nProtCanc };
 }

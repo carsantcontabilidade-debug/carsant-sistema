@@ -163,7 +163,7 @@ export default async function handler(req, res) {
           };
         }
         const contagem = {};
-        for (const st of ['pendente', 'emitindo', 'emitida', 'rejeitada', 'ignorada']) {
+        for (const st of ['pendente', 'emitindo', 'emitida', 'rejeitada', 'ignorada', 'cancelada']) {
           const { count } = await admin.from('vendas_importadas').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId).eq('status', st);
           contagem[st] = count || 0;
         }
@@ -212,6 +212,9 @@ export default async function handler(req, res) {
       }
       if (b.tipo === 'emissao-emitir') {
         return res.status(200).json({ ok: true, ...(await em.emitirLote(admin, { clienteId, ids: b.ids, max: Math.min(Number(b.max) || 20, 40) })) });
+      }
+      if (b.tipo === 'emissao-cancelar') {
+        return res.status(200).json({ ok: true, ...(await em.cancelarNota(admin, { clienteId, vendaId: b.venda_id, justificativa: b.justificativa })) });
       }
       if (b.tipo === 'emissao-ignorar') {
         const { error } = await admin.from('vendas_importadas').update({ status: b.desfazer ? 'pendente' : 'ignorada' })

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { lerPlanilha } from '../lib/fiscalArquivos'
-import { Loader2, Upload, Send, Square, Settings2, ListChecks, PlugZap, AlertTriangle, CheckCircle2, Wand2, EyeOff, Undo2 } from 'lucide-react'
+import { Loader2, Upload, Send, Square, Settings2, ListChecks, PlugZap, AlertTriangle, CheckCircle2, Wand2, EyeOff, Undo2, XCircle } from 'lucide-react'
 
 // Emissão de NFC-e / NF-e em lote a partir das vendas (planilha da plataforma ou, depois, API).
 // Tudo que fala com a SEFAZ roda no servidor; aqui só a tela e a leitura da planilha.
@@ -26,6 +26,7 @@ const STATUS = {
   emitida: ['Emitida', 'bg-green-50 text-green-700'],
   rejeitada: ['Rejeitada', 'bg-red-50 text-red-700'],
   ignorada: ['Ignorada', 'bg-amber-50 text-amber-700'],
+  cancelada: ['Cancelada', 'bg-gray-200 text-gray-600'],
 }
 
 const CONFIG_PADRAO = {
@@ -82,6 +83,7 @@ export default function EmissaoLote() {
   const [emitindo, setEmitindo] = useState(false)
   const [progresso, setProgresso] = useState(null)
   const [selecionadas, setSelecionadas] = useState(new Set())
+  const [cancelando, setCancelando] = useState(null) // { venda, justificativa, rodando }
   const parar = useRef(false)
   const arquivoRef = useRef(null)
 
@@ -197,6 +199,19 @@ export default function EmissaoLote() {
     }
   }
 
+  async function cancelar() {
+    if (!cancelando) return
+    setCancelando((x) => ({ ...x, rodando: true }))
+    try {
+      const r = await chamarApi({ tipo: 'emissao-cancelar', cliente_id: clienteId, venda_id: cancelando.venda.id, justificativa: cancelando.justificativa })
+      setMsg({ ok: `Nota cancelada na SEFAZ (${r.cStat} - ${r.xMotivo}). Protocolo ${r.protocolo}.` })
+      setCancelando(null)
+      await atualizarContagem(); await carregarVendas()
+    } catch (e) {
+      setCancelando((x) => ({ ...x, rodando: false, erro: e.message }))
+    }
+  }
+
   async function ignorar(desfazer = false) {
     const ids = [...selecionadas]
     if (!ids.length) return
@@ -240,11 +255,29 @@ export default function EmissaoLote() {
         </div>
       )}
 
+      {cancelando && (
+        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => !cancelando.rodando && setCancelando(null)}>
+          <div className="bg-white rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="font-semibold text-gray-800">Cancelar {cancelando.venda.modelo === '65' ? 'NFC-e' : 'NF-e'} {cancelando.venda.numero}/{cancelando.venda.serie}</div>
+            <p className="text-sm text-gray-600">O cancelamento é enviado à SEFAZ e não pode ser desfeito. O prazo é curto (em geral 30 minutos para NFC-e e 24 horas para NF-e); depois disso a SEFAZ recusa. Valor: {moeda(cancelando.venda.valor)}.</p>
+            <textarea value={cancelando.justificativa} onChange={(e) => setCancelando((x) => ({ ...x, justificativa: e.target.value }))} rows={3}
+              placeholder="Justificativa (mínimo 15 caracteres), ex.: Nota emitida em teste de configuração do emissor" className="w-full border border-gray-200 rounded-lg p-2 text-sm" />
+            {cancelando.erro && <div className="text-sm text-red-600">{cancelando.erro}</div>}
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setCancelando(null)} disabled={cancelando.rodando} className="border border-gray-200 hover:bg-gray-50 text-sm px-3 py-2 rounded-lg">Voltar</button>
+              <button onClick={cancelar} disabled={cancelando.rodando || cancelando.justificativa.trim().length < 15} className="inline-flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium px-4 py-2 rounded-lg disabled:opacity-50">
+                {cancelando.rodando ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />} Cancelar na SEFAZ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {!clienteId ? <div className="card p-6 text-sm text-gray-500">Escolha um cliente para começar.</div> : carregando && !dados ? (
         <div className="card p-6 text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Carregando…</div>
       ) : (
         <>
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {Object.entries(STATUS).map(([k, [rot, cor]]) => (
               <button key={k} onClick={() => { setAba('vendas'); setFiltro(k) }} className={`card p-3 text-left ${filtro === k && aba === 'vendas' ? 'ring-2 ring-brand-500' : ''}`}>
                 <div className={`inline-block text-xs px-2 py-0.5 rounded-full ${cor}`}>{rot}</div>
@@ -443,7 +476,11 @@ export default function EmissaoLote() {
                             <td className="p-2">{v.produto || '-'}</td>
                             <td className="p-2 text-right whitespace-nowrap">{moeda(v.valor)}</td>
                             <td className="p-2"><span className={`text-xs px-2 py-0.5 rounded-full ${cor}`}>{rot}</span>{v.motivo && <div className="text-xs text-red-700 mt-1 max-w-xs break-words">{v.motivo}</div>}</td>
-                            <td className="p-2 text-xs text-gray-600 whitespace-nowrap">{v.numero ? `${v.modelo === '65' ? 'NFC-e' : 'NF-e'} ${v.numero}/${v.serie}${v.ambiente !== 'producao' ? ' (homolog.)' : ''}` : '-'}</td>
+                            <td className="p-2 text-xs text-gray-600 whitespace-nowrap">{v.numero ? `${v.modelo === '65' ? 'NFC-e' : 'NF-e'} ${v.numero}/${v.serie}${v.ambiente !== 'producao' ? ' (homolog.)' : ''}` : '-'}
+                              {v.status === 'emitida' && (
+                                <button onClick={() => setCancelando({ venda: v, justificativa: '' })} className="ml-2 inline-flex items-center gap-1 text-red-600 hover:underline"><XCircle className="w-3.5 h-3.5" /> Cancelar</button>
+                              )}
+                            </td>
                           </tr>
                         )
                       })}
