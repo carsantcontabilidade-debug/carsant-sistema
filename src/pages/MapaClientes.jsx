@@ -62,10 +62,10 @@ export default function MapaClientes() {
     setLoading(true)
     const { data } = await supabase
       .from('clientes')
-      .select('id, nome, regime, cnpj, uf, codigo_municipio_ibge, logradouro, numero_endereco, bairro, cep, latitude, longitude')
+      .select('*')
       .not('uf', 'is', null)
       .not('codigo_municipio_ibge', 'is', null)
-    setClientes(data || [])
+    setClientes((data || []).filter(c => c.ativo !== false))
     setLoading(false)
   }
 

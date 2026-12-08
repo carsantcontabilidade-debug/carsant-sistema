@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { depoisDaSaida } from '../lib/honorarios'
 import { supabase } from '../lib/supabase'
 import { CheckCircle, RefreshCw, Search, Filter, Loader2, TrendingUp, AlertCircle, Clock, Ban, EyeOff, Eye, Square, CheckSquare } from 'lucide-react'
 import { format } from 'date-fns'
@@ -60,7 +61,7 @@ export default function Honorarios() {
   }
 
   function statusCliente(c) {
-    if (antesDoInicio(c)) return 'fora_periodo'
+    if (antesDoInicio(c) || depoisDaSaida(c, anoAtivo, mesAtivo)) return 'fora_periodo'
     const registro = pagamentos.find(p => p.cliente_id === c.id)
     if (registro?.oculto) return 'oculto'
     if (registro?.isento) return 'isento'

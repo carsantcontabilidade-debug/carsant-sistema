@@ -3,7 +3,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import { buscarColaboradores } from '../lib/colaboradores'
 import { usePersistedState } from '../hooks/usePersistedState'
-import { Plus, Search, Edit2, Trash2, ChevronDown, Wand2, Loader2, X, Save, UserPlus, CheckCircle2, SearchCheck, FileSignature, MapPin, Map, List } from 'lucide-react'
+import { Plus, Search, Edit2, Trash2, ChevronDown, Wand2, Loader2, X, Save, UserPlus, CheckCircle2, SearchCheck, FileSignature, MapPin, Map, List, UserX, UserCheck } from 'lucide-react'
 import MapaClientes from './MapaClientes'
 
 const OBR_CATALOG = [
@@ -80,6 +80,13 @@ export default function Clientes() {
   const [corrigindoId, setCorrigindoId] = useState(null)
   const [colabs, setColabs] = useState([])
   const [aba, setAba] = useState('lista') // 'lista' | 'mapa'
+  // Ativos x Inativos: cliente que saiu do escritório não é excluído, fica
+  // inativo (com data de saída e motivo) para manter o histórico.
+  const [situacao, setSituacao] = usePersistedState('carsant_clientes_situacao', 'ativos') // 'ativos' | 'inativos'
+  const [inativando, setInativando] = useState(null) // cliente no modal de inativação
+  const [dataSaida, setDataSaida] = useState('')
+  const [motivoSaida, setMotivoSaida] = useState('')
+  const [salvandoSituacao, setSalvandoSituacao] = useState(false)
 
   useEffect(() => { fetchClientes(); buscarColaboradores().then(setColabs) }, [])
 
@@ -183,8 +190,35 @@ export default function Clientes() {
     setModalOpen(false); fetchClientes()
   }
 
+  function abrirInativar(c) {
+    setInativando(c)
+    setDataSaida(new Date().toISOString().slice(0, 10))
+    setMotivoSaida('')
+  }
+
+  async function confirmarInativar() {
+    if (!dataSaida) { alert('Informe a data de saída.'); return }
+    setSalvandoSituacao(true)
+    const { error } = await supabase.from('clientes')
+      .update({ ativo: false, inativado_em: dataSaida, motivo_inativacao: motivoSaida.trim() || null })
+      .eq('id', inativando.id)
+    setSalvandoSituacao(false)
+    if (error) { alert(`Erro ao inativar cliente: ${error.message}`); return }
+    setInativando(null)
+    fetchClientes()
+  }
+
+  async function reativar(c) {
+    if (!window.confirm(`Reativar ${c.nome}? Os honorários voltam a contar a partir deste mês.`)) return
+    const { error } = await supabase.from('clientes')
+      .update({ ativo: true, inativado_em: null, motivo_inativacao: null })
+      .eq('id', c.id)
+    if (error) { alert(`Erro ao reativar cliente: ${error.message}`); return }
+    fetchClientes()
+  }
+
   async function remover(id) {
-    if (!window.confirm('Remover este cliente?')) return
+    if (!window.confirm('Excluir este cliente de vez? Se ele só deixou o escritório, prefira Inativar (mantém o histórico).')) return
     await supabase.from('clientes').delete().eq('id', id)
     fetchClientes()
   }
@@ -445,7 +479,9 @@ export default function Clientes() {
     setDistribuicao({ porUf, porMunicipio, semEndereco })
   }
 
-  const filtrados = clientes.filter(c =>
+  const ativos = clientes.filter(c => c.ativo !== false)
+  const inativos = clientes.filter(c => c.ativo === false)
+  const filtrados = (situacao === 'inativos' ? inativos : ativos).filter(c =>
     c.nome.toLowerCase().includes(busca.toLowerCase()) &&
     (!filtroRegime || c.regime === filtroRegime)
   )
@@ -457,7 +493,7 @@ export default function Clientes() {
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Clientes</h1>
-          <p className="text-sm text-gray-500 mt-1">{clientes.length} clientes cadastrados</p>
+          <p className="text-sm text-gray-500 mt-1">{ativos.length} clientes ativos{inativos.length > 0 ? ` · ${inativos.length} inativo${inativos.length > 1 ? 's' : ''}` : ''}</p>
         </div>
         {isGestor && aba === 'lista' && (
           <div className="flex items-center gap-2">
@@ -582,6 +618,22 @@ export default function Clientes() {
         </div>
       )}
 
+      {/* Ativos x Inativos */}
+      <div className="flex gap-2 mb-4">
+        <button
+          onClick={() => setSituacao('ativos')}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium border transition-all ${situacao === 'ativos' ? 'bg-brand-50 text-brand-700 border-brand-300' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}`}
+        >
+          <UserCheck className="w-4 h-4" /> Ativos ({ativos.length})
+        </button>
+        <button
+          onClick={() => setSituacao('inativos')}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium border transition-all ${situacao === 'inativos' ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'}`}
+        >
+          <UserX className="w-4 h-4" /> Inativos ({inativos.length})
+        </button>
+      </div>
+
       {/* Filtros */}
       <div className="flex gap-3 mb-5 flex-wrap">
         <div className="relative flex-1 min-w-48">
@@ -610,6 +662,12 @@ export default function Clientes() {
                   <td>
                     <div className="font-medium text-gray-900">{c.nome}</div>
                     {c.email && <div className="text-xs text-gray-500">{c.email}</div>}
+                    {c.ativo === false && (
+                      <div className="text-xs text-amber-700 mt-0.5">
+                        Inativo desde {c.inativado_em ? new Date(`${c.inativado_em}T00:00:00`).toLocaleDateString('pt-BR') : '—'}
+                        {c.motivo_inativacao ? ` · ${c.motivo_inativacao}` : ''}
+                      </div>
+                    )}
                   </td>
                   <td>{c.regime || '—'}</td>
                   <td>
@@ -628,7 +686,10 @@ export default function Clientes() {
                     <div className="flex items-center gap-1">
                       {isGestor && <>
                         <button onClick={() => abrirEditar(c)} className="btn-ghost btn-sm p-1.5"><Edit2 className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => remover(c.id)} className="btn-ghost btn-sm p-1.5 text-red-500 hover:bg-red-50"><Trash2 className="w-3.5 h-3.5" /></button>
+                        {c.ativo === false
+                          ? <button onClick={() => reativar(c)} className="btn-ghost btn-sm p-1.5 text-green-600 hover:bg-green-50" title="Reativar cliente"><UserCheck className="w-3.5 h-3.5" /></button>
+                          : <button onClick={() => abrirInativar(c)} className="btn-ghost btn-sm p-1.5 text-amber-600 hover:bg-amber-50" title="Inativar cliente (saiu do escritório — mantém o histórico)"><UserX className="w-3.5 h-3.5" /></button>}
+                        <button onClick={() => remover(c.id)} className="btn-ghost btn-sm p-1.5 text-red-500 hover:bg-red-50" title="Excluir de vez"><Trash2 className="w-3.5 h-3.5" /></button>
                         {c.auth_user_id && (
                           <span className="text-green-600" title="Já tem acesso ao Portal do Cliente">
                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -664,6 +725,37 @@ export default function Clientes() {
       </div>
 
       </>}
+
+      {/* Modal de inativação */}
+      {inativando && (
+        <div className="modal-overlay" onClick={e => e.target === e.currentTarget && setInativando(null)}>
+          <div className="modal max-w-md">
+            <div className="modal-header">
+              <h2 className="text-lg font-semibold text-gray-900">Inativar cliente</h2>
+              <button onClick={() => setInativando(null)} className="btn-ghost p-2"><X className="w-5 h-5" /></button>
+            </div>
+            <div className="modal-body space-y-4">
+              <p className="text-sm text-gray-700"><span className="font-medium">{inativando.nome}</span> vai para a aba Inativos. Cobranças, notas e tarefas continuam guardadas.</p>
+              <div className="form-group">
+                <label className="form-label">Data de saída *</label>
+                <input type="date" className="input" value={dataSaida} onChange={e => setDataSaida(e.target.value)} />
+                <p className="text-xs text-gray-500 mt-1">O honorário conta até o mês desta data (inclusive). Os meses seguintes deixam de aparecer em Honorários e Inadimplência.</p>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Motivo (opcional)</label>
+                <input className="input" value={motivoSaida} onChange={e => setMotivoSaida(e.target.value)} placeholder="Ex.: empresa baixada, trocou de contador..." />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button onClick={() => setInativando(null)} className="btn-secondary">Cancelar</button>
+              <button onClick={confirmarInativar} disabled={salvandoSituacao} className="btn-primary">
+                {salvandoSituacao ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserX className="w-4 h-4" />}
+                Inativar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal */}
       {modalOpen && (

@@ -48,7 +48,7 @@ export default function InadimplenciaTotal() {
   async function fetchDados() {
     setLoading(true)
     const [{ data: c }, { data: p }, { data: d }, { data: s }, { data: cb }] = await Promise.all([
-      supabase.from('clientes').select('id, nome, valor_honorario, dia_vencimento, honorario_inicio, created_at, tipo').gt('valor_honorario', 0).order('nome'),
+      supabase.from('clientes').select('id, nome, valor_honorario, dia_vencimento, honorario_inicio, created_at, tipo, ativo, inativado_em').gt('valor_honorario', 0).order('nome'),
       supabase.from('pagamentos_honorarios').select('cliente_id, mes, ano, pago, isento, oculto'),
       supabase.from('descontos_honorarios').select('*').order('created_at', { ascending: false }),
       supabase.from('saldos_migrados').select('*').order('created_at', { ascending: false }),
@@ -94,9 +94,17 @@ export default function InadimplenciaTotal() {
     const inicioEfetivo = inicioCliente && anoMes(inicioCliente.getFullYear(), inicioCliente.getMonth()) > anoMes(periodoInicio.ano, periodoInicio.mes)
       ? { ano: inicioCliente.getFullYear(), mes: inicioCliente.getMonth() }
       : periodoInicio
-    const fimEfetivo = anoMes(periodoFim.ano, periodoFim.mes) > anoMes(hoje.getFullYear(), hoje.getMonth())
+    let fimEfetivo = anoMes(periodoFim.ano, periodoFim.mes) > anoMes(hoje.getFullYear(), hoje.getMonth())
       ? { ano: hoje.getFullYear(), mes: hoje.getMonth() }
       : periodoFim
+    // Cliente inativo: a dívida vai só até o mês da saída (o que ficou
+    // devendo continua aparecendo; os meses depois dela não contam).
+    if (cliente.ativo === false && cliente.inativado_em) {
+      const saida = new Date(`${cliente.inativado_em}T00:00:00`)
+      if (anoMes(saida.getFullYear(), saida.getMonth()) < anoMes(fimEfetivo.ano, fimEfetivo.mes)) {
+        fimEfetivo = { ano: saida.getFullYear(), mes: saida.getMonth() }
+      }
+    }
 
     const mesesEmAtraso = []
     if (anoMes(inicioEfetivo.ano, inicioEfetivo.mes) <= anoMes(fimEfetivo.ano, fimEfetivo.mes)) {
