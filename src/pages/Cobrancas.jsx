@@ -553,7 +553,7 @@ export default function Cobrancas() {
   }
 
   async function enviarTodosEmailsLote() {
-    const alvos = loteResultados.filter(r => r.status === "ok" && r.cobranca.clientes?.["email"]);
+    const alvos = loteResultados.filter(r => r.status === "ok" && r.cobranca.clientes?.["email"] && !r.cobranca.email_enviado_em && r.emailEnviado !== true);
     if (alvos.length === 0) return;
     setLoteEnviandoEmails(true);
     const atualizados = [...loteResultados];
@@ -1049,7 +1049,20 @@ export default function Cobrancas() {
     if (!resp.ok) {
       throw new Error(data.detail || data.error || "Falha ao enviar e-mail");
     }
+    await registrarEmailEnviado(cob, { email, via: data.via });
     return { email, comAnexo: !!attachmentBase64, via: data.via, motivoFallback: data.motivoFallback, copia: data.copia };
+  }
+
+  // Guarda na cobrança que o e-mail saiu (quando, por onde, para quem) e
+  // atualiza a tela na hora — o botão vira "Reenviar" e o "Enviar todos"
+  // passa a pular quem já recebeu. Falha aqui nunca desfaz o envio.
+  async function registrarEmailEnviado(cob, { email, via }) {
+    const marca = { email_enviado_em: new Date().toISOString(), email_enviado_via: via || null, email_enviado_para: email };
+    const { error } = await supabase.from("cobrancas").update(marca).eq("id", cob.id);
+    if (error) { console.warn("Não registrou o envio do e-mail:", error.message); return; }
+    Object.assign(cob, marca);
+    setCobrancas(lista => lista.map(c => c.id === cob.id ? { ...c, ...marca } : c));
+    setCobrancaAtual(atual => atual?.id === cob.id ? { ...atual, ...marca } : atual);
   }
 
   async function abrirEmail(cob) {
@@ -1071,9 +1084,19 @@ export default function Cobrancas() {
   }
 
   async function enviarEmailsSelecionados() {
-    const alvos = cobrancas.filter(c => envioSelecionados.includes(c.id) && c.clientes?.["email"]);
-    if (alvos.length === 0) {
+    const comEmail = cobrancas.filter(c => envioSelecionados.includes(c.id) && c.clientes?.["email"]);
+    if (comEmail.length === 0) {
       setErro("Nenhuma das cobranças selecionadas tem e-mail cadastrado no cliente.");
+      return;
+    }
+    const jaEnviadas = comEmail.filter(c => c.email_enviado_em);
+    let alvos = comEmail;
+    if (jaEnviadas.length > 0) {
+      const reenviar = confirm(`${jaEnviadas.length} das ${comEmail.length} cobrança(s) selecionadas já tiveram o e-mail enviado.\n\nOK = reenviar também essas · Cancelar = enviar só as ${comEmail.length - jaEnviadas.length} que ainda não foram`);
+      if (!reenviar) alvos = comEmail.filter(c => !c.email_enviado_em);
+    }
+    if (alvos.length === 0) {
+      setSucesso("Todas as cobranças selecionadas já tiveram o e-mail enviado.");
       return;
     }
     setErro("");
@@ -1361,6 +1384,9 @@ export default function Cobrancas() {
                           <span>Venc: {formatarData(cob.vencimento)}</span>
                           {cob.codigo_solicitacao && <span>Inter: {cob.codigo_solicitacao.substring(0, 8)}...</span>}
                           {cob.profiles?.nome && <span>por {cob.profiles.nome}</span>}
+                          {cob.clientes?.["email"] && (cob.email_enviado_em
+                            ? <span className="text-indigo-600" title={`Enviado em ${new Date(cob.email_enviado_em).toLocaleString("pt-BR")}${cob.email_enviado_para ? ` para ${cob.email_enviado_para}` : ""}`}>✉️ e-mail enviado</span>
+                            : ["gerada", "vencida"].includes(cob.status) && <span className="text-amber-600">✉️ e-mail não enviado</span>)}
                           {cob.status === "paga" && cob.paga_em && (
                             <span className="text-green-600">
                               Pago em {formatarData(cob.paga_em.slice(0, 10))} · {FORMA_PAGAMENTO_LABEL[cob.forma_pagamento] || FORMA_PAGAMENTO_LABEL.inter}
@@ -1466,9 +1492,19 @@ export default function Cobrancas() {
                         </span>
                       )}
                       {cobrancaAtual.clientes?.["email"] ? (
-                        <button onClick={() => abrirEmail(cobrancaAtual)} className="bg-indigo-600 text-white px-4 py-2 rounded-xl text-sm font-medium hover:bg-indigo-700">
-                          ✉️ Enviar E-mail
-                        </button>
+                        <div className="flex flex-col items-start gap-0.5">
+                          <button onClick={() => abrirEmail(cobrancaAtual)} disabled={processando}
+                            className={cobrancaAtual.email_enviado_em
+                              ? "border border-indigo-300 text-indigo-700 bg-indigo-50 px-4 py-2 rounded-xl text-sm font-medium hover:bg-indigo-100 disabled:opacity-50"
+                              : "bg-indigo-600 text-white px-4 py-2 rounded-xl text-sm font-medium hover:bg-indigo-700 disabled:opacity-50"}>
+                            {cobrancaAtual.email_enviado_em ? "🔁 Reenviar E-mail" : "✉️ Enviar E-mail"}
+                          </button>
+                          <span className={`text-[11px] ${cobrancaAtual.email_enviado_em ? "text-indigo-600" : "text-amber-600"}`}>
+                            {cobrancaAtual.email_enviado_em
+                              ? `Enviado em ${new Date(cobrancaAtual.email_enviado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}${cobrancaAtual.email_enviado_via === "uol" ? " via UOL" : cobrancaAtual.email_enviado_via === "gmail" ? " via Gmail" : ""}${cobrancaAtual.email_enviado_para ? ` para ${cobrancaAtual.email_enviado_para}` : ""}`
+                              : "E-mail ainda não enviado"}
+                          </span>
+                        </div>
                       ) : (
                         <span className="text-xs text-gray-400 self-center" title="Cadastre o e-mail deste cliente para enviar por e-mail">
                           ✉️ Sem e-mail cadastrado
