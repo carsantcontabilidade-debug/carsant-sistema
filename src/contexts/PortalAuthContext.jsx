@@ -52,7 +52,14 @@ export function PortalAuthProvider({ children }) {
     // Cliente inativo (ou sem vínculo) não usa o Portal: o banco já não
     // devolve a ficha dele (RLS), então encerra a sessão e avisa na tela de
     // login. Erro de rede não derruba ninguém.
-    if (!error && (!data || data.ativo === false)) {
+    // Funcionário do escritório (tem linha em profiles) abrindo o Portal
+    // não é derrubado: a sessão é a mesma do sistema interno.
+    let ehEquipe = false
+    if (!error && !data) {
+      const { data: perfil } = await supabase.from('profiles').select('id').eq('id', userId).maybeSingle()
+      ehEquipe = !!perfil
+    }
+    if (!error && !ehEquipe && (!data || data.ativo === false)) {
       try { sessionStorage.setItem('carsant_portal_bloqueado', '1') } catch {}
       await supabase.auth.signOut()
       setCliente(null)
