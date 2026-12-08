@@ -59,7 +59,7 @@ export default async function handler(req, res) {
   // avisar a própria.
   const { data: perfilChamador } = await admin.from('profiles').select('id').eq('id', userData.user.id).maybeSingle();
   if (!perfilChamador) {
-    const { data: clientePortal } = await admin.from('clientes').select('id').eq('auth_user_id', userData.user.id).maybeSingle();
+    const { data: clientePortal } = await admin.from('clientes').select('id').eq('auth_user_id', userData.user.id).neq('ativo', false).maybeSingle();
     if (!clientePortal || clientePortal.id !== conversa.cliente_id) {
       return res.status(403).json({ error: 'Não autorizado.' });
     }

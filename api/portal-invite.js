@@ -88,12 +88,16 @@ export default async function handler(req, res) {
 
   const { data: cliente, error: clienteError } = await admin
     .from('clientes')
-    .select('id, nome, email, auth_user_id')
+    .select('id, nome, email, auth_user_id, ativo')
     .eq('id', clienteId)
     .single();
 
   if (clienteError || !cliente) {
     return res.status(404).json({ error: 'Cliente não encontrado.' });
+  }
+
+  if (cliente.ativo === false) {
+    return res.status(400).json({ error: 'Cliente inativo não tem acesso ao Portal. Reative o cliente antes de convidar.' });
   }
 
   if (!cliente.email) {

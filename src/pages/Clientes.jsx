@@ -695,14 +695,14 @@ export default function Clientes() {
                             <CheckCircle2 className="w-3.5 h-3.5" />
                           </span>
                         )}
-                        <button
+                        {c.ativo !== false && <button
                           onClick={() => convidarPortal(c)}
                           disabled={convidando === c.id}
                           className="btn-ghost btn-sm p-1.5 text-brand-600 hover:bg-brand-50"
                           title={c.auth_user_id ? 'Reenviar link de acesso ao Portal' : 'Convidar para o Portal do Cliente'}
                         >
                           {convidando === c.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
-                        </button>
+                        </button>}
                         <button
                           onClick={() => emitirNfseCliente(c)}
                           disabled={emitindoNfse === c.id}
@@ -740,6 +740,7 @@ export default function Clientes() {
                 <label className="form-label">Data de saída *</label>
                 <input type="date" className="input" value={dataSaida} onChange={e => setDataSaida(e.target.value)} />
                 <p className="text-xs text-gray-500 mt-1">O honorário conta até o mês desta data (inclusive). Os meses seguintes deixam de aparecer em Honorários e Inadimplência.</p>
+                {inativando.auth_user_id && <p className="text-xs text-amber-700 mt-1">O acesso deste cliente ao Portal será bloqueado na hora.</p>}
               </div>
               <div className="form-group">
                 <label className="form-label">Motivo (opcional)</label>

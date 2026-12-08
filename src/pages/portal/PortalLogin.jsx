@@ -9,7 +9,15 @@ export default function PortalLogin() {
   const [password, setPassword] = useState('')
   const [showPass, setShowPass] = useState(false)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() => {
+    try {
+      if (sessionStorage.getItem('carsant_portal_bloqueado')) {
+        sessionStorage.removeItem('carsant_portal_bloqueado')
+        return 'Seu acesso ao Portal está desativado. Em caso de dúvida, fale com a CARSANT Contabilidade.'
+      }
+    } catch {}
+    return ''
+  })
 
   if (user) return <Navigate to="/portal" />
 

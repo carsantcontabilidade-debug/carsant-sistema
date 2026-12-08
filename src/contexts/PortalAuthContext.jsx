@@ -48,7 +48,17 @@ export function PortalAuthProvider({ children }) {
   }, [])
 
   async function fetchCliente(userId) {
-    const { data } = await supabase.from('clientes').select('*').eq('auth_user_id', userId).single()
+    const { data, error } = await supabase.from('clientes').select('*').eq('auth_user_id', userId).maybeSingle()
+    // Cliente inativo (ou sem vínculo) não usa o Portal: o banco já não
+    // devolve a ficha dele (RLS), então encerra a sessão e avisa na tela de
+    // login. Erro de rede não derruba ninguém.
+    if (!error && (!data || data.ativo === false)) {
+      try { sessionStorage.setItem('carsant_portal_bloqueado', '1') } catch {}
+      await supabase.auth.signOut()
+      setCliente(null)
+      setLoading(false)
+      return
+    }
     setCliente(data)
     setLoading(false)
     if (data?.id) fetchContadores(data.id)
