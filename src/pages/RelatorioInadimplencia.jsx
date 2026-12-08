@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from "react";
-import { depoisDaSaida } from "../lib/honorarios";
 import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
 
@@ -89,7 +88,7 @@ export default function RelatorioInadimplencia() {
       const anoMesSelecionado = ano * 12 + mes;
       const elegiveis = clientes.filter((c) => {
         if (!(c.valor_honorario > 0) || c.tipo === "temporario") return false;
-        if (depoisDaSaida(c, ano, mes)) return false;
+        if (c.ativo === false) return false;
         if (c.honorario_inicio) {
           const ini = new Date(`${c.honorario_inicio}T00:00:00`);
           if (anoMesSelecionado < ini.getFullYear() * 12 + ini.getMonth()) return false;

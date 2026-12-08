@@ -16,7 +16,9 @@ export function depoisDaSaida(c, ano, mes) {
 }
 
 export function situacaoHonorario(c, { pagamentos, cobrancasPagasIds, ano, mes, hoje }) {
-  if (depoisDaSaida(c, ano, mes)) return 'fora_periodo';
+  // Inativo fica fora de Honorários e do Dashboard (a dívida segue em
+  // Inadimplência Total, até o mês da saída).
+  if (!clienteAtivo(c)) return 'fora_periodo';
   if (c.honorario_inicio) {
     const inicio = new Date(`${c.honorario_inicio}T00:00:00`);
     if (ano * 12 + mes < inicio.getFullYear() * 12 + inicio.getMonth()) return 'fora_periodo';
