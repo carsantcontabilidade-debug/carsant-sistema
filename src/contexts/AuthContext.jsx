@@ -79,8 +79,12 @@ export function AuthProvider({ children }) {
     return { error }
   }
 
+  // 'local': sai só NESTE navegador. O padrão do Supabase ('global')
+  // encerra a sessão do usuário em todos os aparelhos — uma aba parada
+  // deslogando por inatividade derrubava o Chrome em uso, e as rotas da
+  // api/ respondiam "Sessão inválida" (envio de cobranças, 08/12/2026).
   async function signOut() {
-    await supabase.auth.signOut()
+    await supabase.auth.signOut({ scope: 'local' })
   }
 
   async function signOutPorInatividade() {
