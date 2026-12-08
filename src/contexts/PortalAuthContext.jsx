@@ -61,7 +61,10 @@ export function PortalAuthProvider({ children }) {
     }
     if (!error && !ehEquipe && (!data || data.ativo === false)) {
       try { sessionStorage.setItem('carsant_portal_bloqueado', '1') } catch {}
-      await supabase.auth.signOut()
+      // 'local': encerra só NESTE navegador. O padrão ('global') derruba a
+      // sessão do usuário em todos os aparelhos — e as rotas da api/ passam
+      // a responder "Sessão inválida" (aconteceu em 08/12/2026 no lote).
+      await supabase.auth.signOut({ scope: 'local' })
       setCliente(null)
       setLoading(false)
       return
