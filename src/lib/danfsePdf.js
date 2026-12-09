@@ -151,7 +151,7 @@ export async function gerarDanfsePdf(nota) {
   qr.addData(`https://www.nfse.gov.br/consultapublica/?tpc=1&chave=${chave}`)
   qr.make()
 
-  const pdf = new jsPDF({ unit: 'pt', format: 'a4' })
+  const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true }) // compactado: sem isso o PDF passava de 300 KB e travava a cópia em Enviados
   const S = 0.905 // ascendente: converte o topo da caixa de texto na linha de base
   const texto = (str, x, y0, tam, negrito, opcoes = {}) => {
     pdf.setFont('helvetica', negrito ? 'bold' : 'normal')

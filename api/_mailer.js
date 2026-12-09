@@ -28,19 +28,13 @@ export function uolConfigurado() {
 // parte, por IMAP. Falha aqui nunca derruba o envio — vira só um aviso.
 const PASTAS_ENVIADOS = ['Enviados', 'Sent', 'INBOX.Sent', 'Itens Enviados', 'Sent Items', 'INBOX.Enviados'];
 
-async function salvarCopiaEnviados(mail, info) {
+// Grava uma mensagem pronta (raw) na pasta Enviados por IMAP, com prazo.
+async function gravarNaPastaEnviados(raw, limiteMs) {
   let client;
-  // Diagnóstico (09/12/2026): a cópia trava só quando o e-mail leva boleto +
-  // DANFSe + XML. Registra a etapa e o tamanho para achar onde para.
-  let etapa = 'montar mensagem';
-  let tamanhoKb = null;
+  let etapa = 'conectar ao IMAP';
   const inicio = Date.now();
   const tarefa = (async () => {
     const { ImapFlow } = await import('imapflow');
-    const { default: MailComposer } = await import('nodemailer/lib/mail-composer/index.js');
-    const raw = await new MailComposer({ ...mail, messageId: info.messageId, date: new Date() }).compile().build();
-    tamanhoKb = Math.round(raw.length / 1024);
-    etapa = 'conectar ao IMAP';
     client = new ImapFlow({
       host: process.env.IMAP_HOST || 'imap.uhserver.com',
       port: Number(process.env.IMAP_PORT || 993),
@@ -58,19 +52,57 @@ async function salvarCopiaEnviados(mail, info) {
     await client.append(pasta, raw, ['\\Seen']);
     etapa = 'encerrar conexão';
     await client.logout();
-    console.log(`Cópia em Enviados gravada: ${tamanhoKb} KB em ${Math.round((Date.now() - inicio) / 1000)}s`);
-    return { ok: true, pasta };
+    return pasta;
   })();
-  // 45s: com boleto + DANFSe + XML anexados a gravação passou dos 15s antigos
-  // (logs de 09/12/2026). send-email.js tem maxDuration 60 no vercel.json.
-  const limite = new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado ao gravar em Enviados')), 45000));
+  const limite = new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado')), limiteMs));
   try {
-    return await Promise.race([tarefa, limite]);
+    const pasta = await Promise.race([tarefa, limite]);
+    return { ok: true, pasta, segundos: Math.round((Date.now() - inicio) / 1000) };
   } catch (e) {
     try { client?.close(); } catch { /* ignora */ }
-    const detalhe = `${e.message} (etapa: ${etapa}; mensagem: ${tamanhoKb ?? '?'} KB; ${Math.round((Date.now() - inicio) / 1000)}s)`;
-    console.warn('Cópia em Enviados do UOL não gravada:', detalhe);
-    return { ok: false, erro: detalhe };
+    return { ok: false, erro: `${e.message} (etapa: ${etapa}; ${Math.round((Date.now() - inicio) / 1000)}s)` };
+  }
+}
+
+// 09/12/2026: o UOL trava ao gravar por IMAP mensagens grandes vindas da Vercel
+// (452 KB com boleto + DANFSe + XML não gravou nem em 45s; só boleto grava).
+// 1ª tentativa: cópia idêntica (25s). Se falhar: cópia leve, com o mesmo texto
+// e a lista dos anexos enviados (15s) — assim nenhum envio fica sem registro.
+// Prazos somados cabem no maxDuration 60 de send-email.js (vercel.json).
+async function salvarCopiaEnviados(mail, info) {
+  try {
+    const { default: MailComposer } = await import('nodemailer/lib/mail-composer/index.js');
+    const montar = (m) => new MailComposer({ ...m, messageId: info.messageId, date: new Date() }).compile().build();
+
+    const raw = await montar(mail);
+    const kb = Math.round(raw.length / 1024);
+    const completa = await gravarNaPastaEnviados(raw, 25000);
+    if (completa.ok) {
+      console.log(`Cópia em Enviados gravada: ${kb} KB em ${completa.segundos}s`);
+      return { ok: true, pasta: completa.pasta };
+    }
+    console.warn(`Cópia completa não gravada (${kb} KB): ${completa.erro} — gravando cópia leve`);
+
+    const anexos = (mail.attachments || []).filter((a) => !a.cid);
+    const nomes = anexos.map((a) => a.filename || 'anexo').join(', ');
+    const aviso = `[Cópia do sistema CARSANT. Anexos enviados ao cliente: ${nomes || 'nenhum'}.]`;
+    const leve = {
+      ...mail,
+      text: mail.text ? `${aviso}\n\n${mail.text}` : aviso,
+      ...(mail.html ? { html: `<p style="color:#555"><i>${aviso}</i></p>${mail.html}` } : {}),
+      attachments: (mail.attachments || []).filter((a) => a.cid),
+    };
+    const rawLeve = await montar(leve);
+    const parcial = await gravarNaPastaEnviados(rawLeve, 15000);
+    if (parcial.ok) {
+      console.log(`Cópia leve gravada em Enviados (${Math.round(rawLeve.length / 1024)} KB; completa tinha ${kb} KB)`);
+      return { ok: true, pasta: parcial.pasta, semAnexos: true };
+    }
+    console.warn('Cópia em Enviados do UOL não gravada:', parcial.erro);
+    return { ok: false, erro: parcial.erro };
+  } catch (e) {
+    console.warn('Cópia em Enviados do UOL não gravada:', e.message);
+    return { ok: false, erro: e.message };
   }
 }
 
