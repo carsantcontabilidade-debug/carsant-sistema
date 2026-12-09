@@ -4,6 +4,7 @@ import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
 import { buscarNomeMunicipio } from "../lib/geoBrasil";
 import { usePersistedState } from "../hooks/usePersistedState";
+import { gerarComprovantePdfBase64, textoParaBase64Utf8 } from "../lib/nfsePdf";
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -464,7 +465,9 @@ export default function Cobrancas() {
   async function buscarNotaFiscalDaCobranca(cobrancaId) {
     const { data } = await supabase
       .from("notas_fiscais")
-      .select("numero_nfse, codigo_verificacao")
+      // Todos os campos: o e-mail da cobrança precisa do XML e da chave de
+      // acesso pra gerar o DANFSe e anexar junto com o boleto.
+      .select("*")
       .eq("cobranca_id", cobrancaId)
       .eq("status", "emitida")
       .maybeSingle();
@@ -999,9 +1002,35 @@ export default function Cobrancas() {
       console.warn("Não foi possível anexar o boleto em PDF:", pdfErr.message);
     }
 
+    // NFS-e ligada à cobrança vai no MESMO e-mail do boleto: DANFSe em PDF
+    // (gerado a partir do XML, igual à tela de NFS-e) + XML. Se o PDF falhar,
+    // o e-mail sai mesmo assim só com número e chave no corpo.
+    const anexosNota = [];
+    if (notaFiscal) {
+      const nomeBase = `NFSe-${notaFiscal.numero_nfse || notaFiscal.id}`;
+      try {
+        const pdfNota = await gerarComprovantePdfBase64(notaFiscal, cob.clientes);
+        if (pdfNota) anexosNota.push({ filename: `${nomeBase}.pdf`, contentBase64: pdfNota });
+      } catch (notaErr) {
+        console.warn("Não foi possível gerar o PDF da NFS-e para o e-mail:", notaErr.message);
+      }
+      if (notaFiscal.xml_resposta) {
+        try {
+          anexosNota.push({ filename: `${nomeBase}.xml`, contentBase64: textoParaBase64Utf8(notaFiscal.xml_resposta) });
+        } catch (xmlErr) {
+          console.warn("Não foi possível anexar o XML da NFS-e:", xmlErr.message);
+        }
+      }
+    }
+    const notaAnexada = anexosNota.some(a => a.filename.endsWith(".pdf"));
+    const textoAnexos = attachmentBase64 && notaAnexada
+      ? "O boleto e a nota fiscal seguem em anexo (PDF)."
+      : attachmentBase64 ? "O boleto segue em anexo (PDF)."
+      : notaAnexada ? "A nota fiscal segue em anexo (PDF)." : "";
+
     const linkNoCorpo = attachmentBase64 ? "" : linkBoleto;
     const assunto = `CARSANT Contabilidade — ${cob.descricao}`;
-    const corpo = `Prezado(a) ${cob.clientes?.nome},\n\nSegue a cobrança referente a ${cob.descricao}.\n\nValor: ${formatarValor(cob.valor)}\nVencimento: ${formatarData(cob.vencimento)}\n\n${cob.pix_copia_cola ? `Pix Copia e Cola:\n${cob.pix_copia_cola}\n\n` : ""}${linkNoCorpo ? `Boleto para visualização/impressão:\n${linkNoCorpo}\n\n` : ""}${attachmentBase64 ? "O boleto segue em anexo (PDF).\n\n" : ""}${notaFiscal ? `NFS-e nº ${notaFiscal.numero_nfse}\n${rotuloVerificacao(notaFiscal.codigo_verificacao, true)}: ${notaFiscal.codigo_verificacao}\n\n` : ""}Em caso de dúvidas, entre em contato.\n\nAtenciosamente,\nEquipe CARSANT Contabilidade\nFeira de Santana, BA`;
+    const corpo = `Prezado(a) ${cob.clientes?.nome},\n\nSegue a cobrança referente a ${cob.descricao}.\n\nValor: ${formatarValor(cob.valor)}\nVencimento: ${formatarData(cob.vencimento)}\n\n${cob.pix_copia_cola ? `Pix Copia e Cola:\n${cob.pix_copia_cola}\n\n` : ""}${linkNoCorpo ? `Boleto para visualização/impressão:\n${linkNoCorpo}\n\n` : ""}${textoAnexos ? `${textoAnexos}\n\n` : ""}${notaFiscal ? `NFS-e nº ${notaFiscal.numero_nfse}\n${rotuloVerificacao(notaFiscal.codigo_verificacao, true)}: ${notaFiscal.codigo_verificacao}\n\n` : ""}Em caso de dúvidas, entre em contato.\n\nAtenciosamente,\nEquipe CARSANT Contabilidade\nFeira de Santana, BA`;
 
     // QR Code gerado a partir do próprio texto do Pix (o Inter só devolve o
     // copia-e-cola, não uma imagem pronta) — não altera nada no código, só
@@ -1026,7 +1055,7 @@ export default function Cobrancas() {
       (qrCodeBase64 ? `<p><strong>Pague com Pix (aponte a câmera do banco):</strong><br><img src="cid:pixqrcode" alt="QR Code Pix" width="200" height="200" /></p>` : "") +
       (cob.pix_copia_cola ? `<p><strong>Ou Pix Copia e Cola:</strong><br><code style="display:block; background:#f5f5f5; padding:10px; border-radius:6px; word-break:break-all; font-size:12px;">${htmlSemLinkAutomatico(cob.pix_copia_cola)}</code></p>` : "") +
       (linkNoCorpo ? `<p><a href="${linkNoCorpo}">Boleto para visualização/impressão</a></p>` : "") +
-      (attachmentBase64 ? `<p>O boleto segue em anexo (PDF).</p>` : "") +
+      (textoAnexos ? `<p>${textoAnexos}</p>` : "") +
       (notaFiscal ? `<p><strong>NFS-e nº ${escapeHtml(notaFiscal.numero_nfse)}</strong><br>${rotuloVerificacao(notaFiscal.codigo_verificacao, true)}: ${escapeHtml(notaFiscal.codigo_verificacao)}</p>` : "") +
       `<p>Em caso de dúvidas, entre em contato.</p>` +
       `<p>Atenciosamente,<br>Equipe CARSANT Contabilidade<br>Feira de Santana, BA</p>` +
@@ -1042,7 +1071,10 @@ export default function Cobrancas() {
         text: corpo,
         html: corpoHtml,
         ...(attachmentBase64 ? { attachmentBase64, attachmentFilename: "boleto.pdf" } : {}),
-        ...(qrCodeBase64 ? { attachments: [{ filename: "pix-qrcode.png", contentBase64: qrCodeBase64, cid: "pixqrcode" }] } : {}),
+        attachments: [
+          ...(qrCodeBase64 ? [{ filename: "pix-qrcode.png", contentBase64: qrCodeBase64, cid: "pixqrcode" }] : []),
+          ...anexosNota,
+        ],
       }),
     });
     const data = await resp.json();
@@ -1050,7 +1082,7 @@ export default function Cobrancas() {
       throw new Error(data.detail || data.error || "Falha ao enviar e-mail");
     }
     await registrarEmailEnviado(cob, { email, via: data.via });
-    return { email, comAnexo: !!attachmentBase64, via: data.via, motivoFallback: data.motivoFallback, copia: data.copia };
+    return { email, comAnexo: !!attachmentBase64, notaAnexada, via: data.via, motivoFallback: data.motivoFallback, copia: data.copia };
   }
 
   // Guarda na cobrança que o e-mail saiu (quando, por onde, para quem) e
@@ -1070,8 +1102,9 @@ export default function Cobrancas() {
     setSucesso("");
     setProcessando(true);
     try {
-      const { email, comAnexo, via, motivoFallback, copia } = await enviarEmailCobrancaSilencioso(cob);
-      setSucesso(`E-mail enviado para ${email}${comAnexo ? " (com boleto em PDF anexado)" : ""} — saiu pelo ${via === "uol" ? "UOL (atendimento@)" : "Gmail"}${motivoFallback ? ` (UOL recusou: ${motivoFallback})` : ""}${via === "uol" ? (copia?.ok ? ` · cópia gravada em "${copia.pasta}"` : ` · cópia em Enviados NÃO gravada${copia?.erro ? ` (${copia.erro})` : ""}`) : ""}`);
+      const { email, comAnexo, notaAnexada, via, motivoFallback, copia } = await enviarEmailCobrancaSilencioso(cob);
+      const anexos = [comAnexo && "boleto", notaAnexada && "nota fiscal"].filter(Boolean).join(" + ");
+      setSucesso(`E-mail enviado para ${email}${anexos ? ` (com ${anexos} em PDF anexado)` : ""} — saiu pelo ${via === "uol" ? "UOL (atendimento@)" : "Gmail"}${motivoFallback ? ` (UOL recusou: ${motivoFallback})` : ""}${via === "uol" ? (copia?.ok ? ` · cópia gravada em "${copia.pasta}"` : ` · cópia em Enviados NÃO gravada${copia?.erro ? ` (${copia.erro})` : ""}`) : ""}`);
       setTimeout(() => setSucesso(""), 10000);
     } catch (e) {
       setErro(`Erro ao enviar e-mail: ${e.message}`);
