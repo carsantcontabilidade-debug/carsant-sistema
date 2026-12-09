@@ -437,8 +437,8 @@ export default function Cobrancas() {
     };
   }
 
-  // Emite a NFS-e do cliente vinculada a uma cobrança já criada. Ainda fixo
-  // em homologação — emitir em produção só depois de validar esse fluxo lá.
+  // Emite a NFS-e do cliente vinculada a uma cobrança já criada, em produção
+  // (Emissor Nacional). Homologação do nacional é inviável (E0037).
   async function emitirNotaFiscalParaCobranca(cliente, cobranca, { valor, discriminacao, competencia }) {
     const { data: { session } } = await supabase.auth.getSession();
     const resp = await fetch("/api/nfse-emitir", {
@@ -448,7 +448,7 @@ export default function Cobrancas() {
         Authorization: `Bearer ${session?.access_token}`,
       },
       body: JSON.stringify({
-        ambiente: "homologacao",
+        ambiente: "producao",
         clienteId: cliente.id,
         cobrancaId: cobranca.id,
         dados: { valorServicos: valor, discriminacao, competencia },
@@ -596,7 +596,7 @@ export default function Cobrancas() {
             discriminacao: form.descricao,
             competencia: form.tipo === "honorario" && form.mes_referencia ? `${form.mes_referencia}-01` : undefined,
           });
-          avisoNota = ` NFS-e nº ${nota.numero} emitida (homologação).`;
+          avisoNota = ` NFS-e nº ${nota.numero} emitida.`;
         } catch (e) {
           avisoNota = ` Cobrança gerada, mas a NFS-e falhou: ${e.message}`;
         }
@@ -1736,7 +1736,7 @@ export default function Cobrancas() {
                   <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
                     <input type="checkbox" checked={form.emitir_nota} onChange={e => setForm(f => ({ ...f, emitir_nota: e.target.checked }))}
                       className="w-4 h-4 accent-blue-600" />
-                    Emitir NFS-e junto (homologação — cliente precisa ter CNPJ e endereço cadastrados)
+                    Emitir NFS-e junto (Emissor Nacional, produção — cliente precisa ter CNPJ e endereço cadastrados)
                   </label>
 
                   {erro && <p className="text-red-500 text-sm">{erro}</p>}
@@ -1813,7 +1813,7 @@ export default function Cobrancas() {
                     <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer mt-3">
                       <input type="checkbox" checked={loteEmitirNota} onChange={e => setLoteEmitirNota(e.target.checked)}
                         className="w-4 h-4 accent-purple-600" />
-                      Emitir NFS-e junto (homologação — mais lento, ~5s entre cada nota por limite do WebISS)
+                      Emitir NFS-e junto (Emissor Nacional, produção — ~5s entre cada nota)
                     </label>
 
                     {erro && <p className="text-red-500 text-sm mt-3">{erro}</p>}
