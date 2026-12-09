@@ -50,7 +50,9 @@ async function salvarCopiaEnviados(mail, info) {
     await client.logout();
     return { ok: true, pasta };
   })();
-  const limite = new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado ao gravar em Enviados')), 15000));
+  // 45s: com boleto + DANFSe + XML anexados a gravação passou dos 15s antigos
+  // (logs de 09/12/2026). send-email.js tem maxDuration 60 no vercel.json.
+  const limite = new Promise((_, rej) => setTimeout(() => rej(new Error('tempo esgotado ao gravar em Enviados')), 45000));
   try {
     return await Promise.race([tarefa, limite]);
   } catch (e) {

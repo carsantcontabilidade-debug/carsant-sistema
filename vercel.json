@@ -34,6 +34,9 @@
   "functions": {
     "api/nfse-consultar.js": {
       "maxDuration": 60
+    },
+    "api/send-email.js": {
+      "maxDuration": 60
     }
   }
 }
