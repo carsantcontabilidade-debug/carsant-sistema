@@ -30,10 +30,17 @@ const PASTAS_ENVIADOS = ['Enviados', 'Sent', 'INBOX.Sent', 'Itens Enviados', 'Se
 
 async function salvarCopiaEnviados(mail, info) {
   let client;
+  // Diagnóstico (09/12/2026): a cópia trava só quando o e-mail leva boleto +
+  // DANFSe + XML. Registra a etapa e o tamanho para achar onde para.
+  let etapa = 'montar mensagem';
+  let tamanhoKb = null;
+  const inicio = Date.now();
   const tarefa = (async () => {
     const { ImapFlow } = await import('imapflow');
     const { default: MailComposer } = await import('nodemailer/lib/mail-composer/index.js');
     const raw = await new MailComposer({ ...mail, messageId: info.messageId, date: new Date() }).compile().build();
+    tamanhoKb = Math.round(raw.length / 1024);
+    etapa = 'conectar ao IMAP';
     client = new ImapFlow({
       host: process.env.IMAP_HOST || 'imap.uhserver.com',
       port: Number(process.env.IMAP_PORT || 993),
@@ -42,12 +49,16 @@ async function salvarCopiaEnviados(mail, info) {
       logger: false,
     });
     await client.connect();
+    etapa = 'listar pastas';
     const pastas = await client.list();
     const pasta = pastas.find((p) => p.specialUse === '\\Sent')?.path
       || PASTAS_ENVIADOS.find((n) => pastas.some((p) => p.path === n));
     if (!pasta) throw new Error('pasta Enviados não encontrada (' + pastas.map((p) => p.path).join(', ') + ')');
+    etapa = `gravar em ${pasta}`;
     await client.append(pasta, raw, ['\\Seen']);
+    etapa = 'encerrar conexão';
     await client.logout();
+    console.log(`Cópia em Enviados gravada: ${tamanhoKb} KB em ${Math.round((Date.now() - inicio) / 1000)}s`);
     return { ok: true, pasta };
   })();
   // 45s: com boleto + DANFSe + XML anexados a gravação passou dos 15s antigos
@@ -57,8 +68,9 @@ async function salvarCopiaEnviados(mail, info) {
     return await Promise.race([tarefa, limite]);
   } catch (e) {
     try { client?.close(); } catch { /* ignora */ }
-    console.warn('Cópia em Enviados do UOL não gravada:', e.message);
-    return { ok: false, erro: e.message };
+    const detalhe = `${e.message} (etapa: ${etapa}; mensagem: ${tamanhoKb ?? '?'} KB; ${Math.round((Date.now() - inicio) / 1000)}s)`;
+    console.warn('Cópia em Enviados do UOL não gravada:', detalhe);
+    return { ok: false, erro: detalhe };
   }
 }
 
