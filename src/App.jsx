@@ -26,6 +26,8 @@ const Certidoes = lazy(() => import('./pages/Certidoes'))
 const DocumentosFiscais = lazy(() => import('./pages/DocumentosFiscais'))
 const CofreFiscal = lazy(() => import('./pages/CofreFiscal'))
 const EmissaoLote = lazy(() => import('./pages/EmissaoLote'))
+const EmissorNotas = lazy(() => import('./pages/EmissorNotas'))
+const PortalNotas = lazy(() => import('./pages/portal/PortalNotas'))
 const DefinirSenha = lazy(() => import('./pages/DefinirSenha'))
 const PortalLogin = lazy(() => import('./pages/portal/PortalLogin'))
 const PortalDefinirSenha = lazy(() => import('./pages/portal/PortalDefinirSenha'))
@@ -95,6 +97,7 @@ function PortalApp() {
             <Route path="documentos" element={<PortalDocumentos />} />
             <Route path="comunicacao" element={<PortalComunicacao />} />
             <Route path="certidoes" element={<PortalCertidoes />} />
+            <Route path="notas" element={<PortalNotas />} />
           </Route>
           <Route path="*" element={<Navigate to="/portal" />} />
         </Routes>
@@ -130,6 +133,7 @@ export default function App() {
           <Route path="documentos-fiscais" element={<GestorRoute><DocumentosFiscais /></GestorRoute>} />
           <Route path="cofre-fiscal" element={<GestorRoute><CofreFiscal /></GestorRoute>} />
           <Route path="emissao-lote" element={<GestorRoute><EmissaoLote /></GestorRoute>} />
+          <Route path="emissor-notas" element={<GestorRoute><EmissorNotas /></GestorRoute>} />
         </Route>
         <Route path="*" element={<Navigate to="/dashboard" />} />
       </Routes>

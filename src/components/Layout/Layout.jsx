@@ -31,6 +31,7 @@ const navItems = [
   { to: '/documentos', icon: FolderOpen, label: 'Documentos', somenteGestor: false },
   { to: '/certidoes', icon: ShieldCheck, label: 'Certidões', somenteGestor: false },
   { to: '/documentos-fiscais', icon: FileStack, label: 'Documentos Fiscais', somenteGestor: true },
+  { to: '/emissor-notas', icon: Receipt, label: 'Emissor de Notas', somenteGestor: true },
   { to: '/emissao-lote', icon: Send, label: 'Emissão em Lote', somenteGestor: true },
   { to: '/cofre-fiscal', icon: KeyRound, label: 'Cofre Fiscal', somenteGestor: true },
   { to: '/configuracoes', icon: Settings, label: 'Configurações', somenteGestor: true },

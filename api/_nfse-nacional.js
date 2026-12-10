@@ -60,6 +60,26 @@ const CARSANT = {
   email: 'ATENDIMENTO@CARSANTCONTABILIDADE.COM.BR',
 };
 
+// Prestador padrão = a própria CARSANT. Para clientes (Fase 2), quem chama
+// passa um objeto no mesmo formato, montado a partir de nfse_config + Cofre.
+// opSimpNac: 1 = não optante, 2 = MEI, 3 = ME/EPP; regApTribSN só para 3.
+export function prestadorCarsant() {
+  return {
+    ...CARSANT,
+    opSimpNac: '3',
+    regApTribSN: '1',
+    regEspTrib: '0',
+  };
+}
+
+// Só o certificado do titular (o 1º bloco do PEM): o leiaute aceita um único
+// X509Certificate; PEM com a cadeia da AC é recusado no esquema.
+function certificadoTitular(certPem) {
+  const bloco = (String(certPem).match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/) || [String(certPem)])[0];
+  const b64 = bloco.replace(/-----(BEGIN|END) CERTIFICATE-----/g, '').replace(/\s+/g, '');
+  return { pem: `-----BEGIN CERTIFICATE-----\n${(b64.match(/.{1,64}/g) || []).join('\n')}\n-----END CERTIFICATE-----\n`, b64 };
+}
+
 function configAmbiente(ambiente) {
   return AMBIENTES[ambiente === 'producao' ? 'producao' : 'homologacao'];
 }
@@ -96,9 +116,9 @@ function dataBrasilia(data = new Date()) {
   return data.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
 }
 
-function idDps({ serie, nDps }) {
-  const cnpj = soDigitos(CARSANT.cnpj).padStart(14, '0');
-  return `DPS${CARSANT.codigoMunicipioIbge}2${cnpj}${String(serie).padStart(5, '0')}${String(nDps).padStart(15, '0')}`;
+function idDps({ serie, nDps }, prest = prestadorCarsant()) {
+  const cnpj = soDigitos(prest.cnpj).padStart(14, '0');
+  return `DPS${prest.codigoMunicipioIbge}2${cnpj}${String(serie).padStart(5, '0')}${String(nDps).padStart(15, '0')}`;
 }
 
 // ─── Montagem da DPS (leiaute DPS v1.01) ───────────────────────────────────
@@ -154,11 +174,11 @@ function montarTomadorXml(tomador) {
 // grupos IBS/CBS) exige <finNFSe>0</finNFSe> (nota regular) logo depois de
 // tpEmit; o de produção atual (v1.01 de 09/02/2026) não tem esse campo e
 // rejeita se vier. Ver finNFSePadrao() e o reenvio em emitirNfseNacional.
-export function montarDpsNacional(dados, im, finNFSe = false) {
+export function montarDpsNacional(dados, im, finNFSe = false, prest = prestadorCarsant()) {
   const cfg = configAmbiente(dados.ambiente);
   const serie = String(dados.rpsSerie || SERIE_NACIONAL);
   const nDps = String(dados.rpsNumero);
-  const id = idDps({ serie, nDps });
+  const id = idDps({ serie, nDps }, prest);
 
   const competencia = typeof dados.competencia === 'string'
     ? dados.competencia.slice(0, 10)
@@ -177,6 +197,20 @@ export function montarDpsNacional(dados, im, finNFSe = false) {
     : '';
 
   const descricao = String(dados.discriminacao || '').slice(0, 1000);
+  // Serviço da nota: o de cada emissão (clientes) ou o padrão do prestador (CARSANT).
+  const serv = dados.servico || {};
+  const cTribNac = soDigitos(serv.codigoTributacaoNacional || prest.codigoTributacaoNacional);
+  const cNbs = soDigitos(serv.codigoNbs || prest.codigoNbs);
+  const cLocPrest = soDigitos(serv.codigoMunicipioPrestacao || prest.codigoMunicipioIbge);
+  const op = String(prest.opSimpNac || '3');
+  const regTrib = `<regTrib><opSimpNac>${op}</opSimpNac>` +
+    (op === '3' ? `<regApTribSN>${prest.regApTribSN || '1'}</regApTribSN>` : '') +
+    `<regEspTrib>${prest.regEspTrib || '0'}</regEspTrib></regTrib>`;
+  // Lei 12.741: optante do Simples informa pTotTribSN; não optante, indTotTrib = 0.
+  const totTrib = op === '1' || !prest.pTotTribSN
+    ? '<totTrib><indTotTrib>0</indTotTrib></totTrib>'
+    : `<totTrib><pTotTribSN>${prest.pTotTribSN}</pTotTribSN></totTrib>`;
+  const tpRet = String(serv.tpRetISSQN || prest.tpRetISSQN || '1');
 
   return `<DPS xmlns="${NS}" versao="1.01">` +
     `<infDPS Id="${id}">` +
@@ -188,25 +222,25 @@ export function montarDpsNacional(dados, im, finNFSe = false) {
       `<dCompet>${competencia}</dCompet>` +
       '<tpEmit>1</tpEmit>' +
       (finNFSe ? '<finNFSe>0</finNFSe>' : '') +
-      `<cLocEmi>${CARSANT.codigoMunicipioIbge}</cLocEmi>` +
+      `<cLocEmi>${prest.codigoMunicipioIbge}</cLocEmi>` +
       sub +
       '<prest>' +
-        `<CNPJ>${soDigitos(CARSANT.cnpj)}</CNPJ>` +
+        `<CNPJ>${soDigitos(prest.cnpj)}</CNPJ>` +
         (im ? `<IM>${im}</IM>` : '') +
-        `<fone>${CARSANT.fone}</fone>` +
-        `<email>${CARSANT.email}</email>` +
-        '<regTrib><opSimpNac>3</opSimpNac><regApTribSN>1</regApTribSN><regEspTrib>0</regEspTrib></regTrib>' +
+        (soDigitos(prest.fone).length >= 6 ? `<fone>${soDigitos(prest.fone)}</fone>` : '') +
+        (prest.email ? `<email>${escapeXml(String(prest.email).slice(0, 80))}</email>` : '') +
+        regTrib +
       '</prest>' +
       montarTomadorXml(dados.tomador) +
       '<serv>' +
-        `<locPrest><cLocPrestacao>${CARSANT.codigoMunicipioIbge}</cLocPrestacao></locPrest>` +
-        `<cServ><cTribNac>${CARSANT.codigoTributacaoNacional}</cTribNac><xDescServ>${escapeXml(descricao)}</xDescServ>${finNFSe ? '' : `<cNBS>${CARSANT.codigoNbs}</cNBS>`}</cServ>` +
+        `<locPrest><cLocPrestacao>${cLocPrest}</cLocPrestacao></locPrest>` +
+        `<cServ><cTribNac>${cTribNac}</cTribNac><xDescServ>${escapeXml(descricao)}</xDescServ>${finNFSe || !cNbs ? '' : `<cNBS>${cNbs}</cNBS>`}</cServ>` +
       '</serv>' +
       '<valores>' +
         `<vServPrest><vServ>${Number(dados.valorServicos).toFixed(2)}</vServ></vServPrest>` +
         '<trib>' +
-          '<tribMun><tribISSQN>1</tribISSQN><tpRetISSQN>1</tpRetISSQN></tribMun>' +
-          `<totTrib><pTotTribSN>${CARSANT.pTotTribSN}</pTotTribSN></totTrib>` +
+          `<tribMun><tribISSQN>1</tribISSQN><tpRetISSQN>${tpRet}</tpRetISSQN></tribMun>` +
+          totTrib +
         '</trib>' +
       '</valores>' +
     '</infDPS>' +
@@ -217,9 +251,11 @@ export function montarDpsNacional(dados, im, finNFSe = false) {
 // Assina o elemento que tem o atributo Id (infDPS / infPedReg); a <Signature>
 // entra como irmã dele, dentro do elemento raiz (leiaute: infDPS, Signature).
 function assinar(xml, id, { certPem, keyPem }) {
+  const titular = certificadoTitular(certPem);
   const sig = new SignedXml({
     privateKey: keyPem,
-    publicCert: certPem,
+    publicCert: titular.pem,
+    getKeyInfoContent: () => `<X509Data><X509Certificate>${titular.b64}</X509Certificate></X509Data>`,
     canonicalizationAlgorithm: 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315',
     signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
   });
@@ -236,9 +272,9 @@ function assinar(xml, id, { certPem, keyPem }) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n${sig.getSignedXml()}`;
 }
 
-export function montarDpsAssinada(dados, im, cred, finNFSe = false) {
-  const id = idDps({ serie: dados.rpsSerie || SERIE_NACIONAL, nDps: dados.rpsNumero });
-  return assinar(montarDpsNacional(dados, im, finNFSe), id, cred);
+export function montarDpsAssinada(dados, im, cred, finNFSe = false, prest = prestadorCarsant()) {
+  const id = idDps({ serie: dados.rpsSerie || SERIE_NACIONAL, nDps: dados.rpsNumero }, prest);
+  return assinar(montarDpsNacional(dados, im, finNFSe, prest), id, cred);
 }
 
 // Padrão por ambiente (NFSE_NACIONAL_FINNFSE=1/0 força). Se o servidor
@@ -326,8 +362,8 @@ function mensagemDeFalha(resposta, json, erros) {
 // (03/11/2026) foi SEM IM, então começa sem; só tenta com IM (15 dígitos, ou
 // como está, por causa dos zeros à esquerda — E0116) se o erro falar da
 // inscrição municipal.
-function variantesInscricaoMunicipal() {
-  const bruta = soDigitos(CARSANT.inscricaoMunicipal);
+function variantesInscricaoMunicipal(prest = prestadorCarsant()) {
+  const bruta = soDigitos(prest.inscricaoMunicipal);
   if (!bruta) return [null];
   const lista = [null, bruta.padStart(15, '0')];
   if (bruta !== lista[1]) lista.push(bruta);
@@ -336,17 +372,20 @@ function variantesInscricaoMunicipal() {
 
 const erroDeInscricaoMunicipal = (erros) => erros.some((e) => /inscri[cç][aã]o municipal|indicador municipal|\bIM\b/i.test(e.descricao));
 
-export async function emitirNfseNacional(dados) {
+// opcoes (clientes — Fase 2): { prest, cred } — prestador e certificado do Cofre.
+// Sem opcoes, emite como CARSANT com o certificado das variáveis da Vercel.
+export async function emitirNfseNacional(dados, opcoes = {}) {
   const ambiente = dados.ambiente === 'producao' ? 'producao' : 'homologacao';
-  const cred = credenciais();
-  if (!soDigitos(CARSANT.cnpj)) throw new Error('CNPJ da CARSANT não configurado no servidor (CARSANT_CNPJ).');
+  const prest = opcoes.prest || prestadorCarsant();
+  const cred = opcoes.cred || credenciais();
+  if (!soDigitos(prest.cnpj)) throw new Error(opcoes.prest ? 'CNPJ do prestador não configurado.' : 'CNPJ da CARSANT não configurado no servidor (CARSANT_CNPJ).');
 
   let falha = 'Resposta inesperada do Emissor Nacional.';
   const finInicial = finNFSePadrao(ambiente);
   for (const fin of [finInicial, !finInicial]) {
     let tentarOutroEsquema = false;
-    for (const im of variantesInscricaoMunicipal()) {
-      const xml = montarDpsAssinada({ ...dados, ambiente }, im, cred, fin);
+    for (const im of variantesInscricaoMunicipal(prest)) {
+      const xml = montarDpsAssinada({ ...dados, ambiente }, im, cred, fin, prest);
       const resposta = await postarSefin(ambiente, '/nfse', { dpsXmlGZipB64: gzipBase64(xml) }, cred);
       const json = lerJson(resposta);
       const erros = extrairErros(json);
@@ -374,10 +413,11 @@ export async function emitirNfseNacional(dados) {
 // ─── Cancelamento (evento e101101) ──────────────────────────────────────────
 // codigoMotivo: 1 = erro na emissão, 2 = serviço não prestado, 9 = outros.
 // xMotivo precisa ter de 15 a 255 caracteres.
-export async function cancelarNfseNacional({ chaveAcesso, codigoMotivo = '1', motivo, ambiente }) {
+export async function cancelarNfseNacional({ chaveAcesso, codigoMotivo = '1', motivo, ambiente, prest: prestOpc, cred: credOpc }) {
   const amb = ambiente === 'producao' ? 'producao' : 'homologacao';
   const cfg = configAmbiente(amb);
-  const cred = credenciais();
+  const prest = prestOpc || prestadorCarsant();
+  const cred = credOpc || credenciais();
   const chave = soDigitos(chaveAcesso);
   if (chave.length !== 50) throw new Error('Esta nota não tem a chave de acesso nacional registrada — não é possível cancelar.');
   const xMotivo = String(motivo || 'Cancelamento solicitado pelo escritório').padEnd(15, '.').slice(0, 255);
@@ -389,7 +429,7 @@ export async function cancelarNfseNacional({ chaveAcesso, codigoMotivo = '1', mo
         `<tpAmb>${cfg.tpAmb}</tpAmb>` +
         `<verAplic>${VER_APLIC}</verAplic>` +
         `<dhEvento>${dataHoraBrasilia(new Date(Date.now() - 60 * 1000))}</dhEvento>` +
-        `<CNPJAutor>${soDigitos(CARSANT.cnpj)}</CNPJAutor>` +
+        `<CNPJAutor>${soDigitos(prest.cnpj)}</CNPJAutor>` +
         `<chNFSe>${chave}</chNFSe>` +
         '<e101101>' +
           '<xDesc>Cancelamento de NFS-e</xDesc>' +
@@ -445,10 +485,10 @@ export async function consultarParametrosMunicipais() {
 }
 
 // ─── DANFSe oficial ─────────────────────────────────────────────────────────
-export async function baixarDanfseNacional({ chaveAcesso, ambiente }) {
+export async function baixarDanfseNacional({ chaveAcesso, ambiente, cred: credOpc }) {
   const cfg = configAmbiente(ambiente);
   const chave = soDigitos(chaveAcesso);
-  const resposta = await requisitar({ host: cfg.adn, path: `/danfse/${chave}`, accept: 'application/pdf' }, credenciais());
+  const resposta = await requisitar({ host: cfg.adn, path: `/danfse/${chave}`, accept: 'application/pdf' }, credOpc || credenciais());
   const ehPdf = resposta.tipo.includes('pdf') || resposta.corpo.subarray(0, 4).toString() === '%PDF';
   if (resposta.status !== 200 || !ehPdf) {
     const trecho = resposta.corpo.subarray(0, 300).toString('utf8').replace(/\s+/g, ' ').trim();

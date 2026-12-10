@@ -46,6 +46,15 @@ export default async function handler(req, res) {
   const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
   const { perfil, falha } = await buscarPerfil(admin, userData.user.id);
   if (falha) return res.status(503).json({ error: ERRO_VERIFICAR_PERMISSAO });
+  // ---------- Emissor de Notas dos clientes (escritório e Portal do Cliente) ----------
+  if (String(req.body?.tipo || '').startsWith('emissor-')) {
+    try {
+      return res.status(200).json(await acaoEmissor(admin, req.body, perfil, userData.user.id));
+    } catch (e) {
+      return res.status(e.status || 502).json({ ok: false, erro: e.message });
+    }
+  }
+
   if (perfil?.role !== 'gestor') {
     return res.status(403).json({ error: 'Apenas o gestor pode consultar NFS-e.' });
   }
@@ -271,4 +280,80 @@ export default async function handler(req, res) {
   } catch (err) {
     return res.status(502).json({ error: err.message });
   }
+}
+
+
+// Ações do Emissor de Notas. Gestor: qualquer cliente. Usuário do Portal: só a
+// própria empresa (clientes.auth_user_id), se o escritório liberou o emissor e
+// o tipo de nota para ela.
+const ACOES_SO_GESTOR = new Set(['emissor-config-salvar']);
+async function acaoEmissor(admin, b, perfil, userId) {
+  const negar = (msg, status = 403) => { const e = new Error(msg); e.status = status; throw e; };
+  const ehGestor = perfil?.role === 'gestor';
+  let clienteId = b.cliente_id;
+  let origem = 'escritorio';
+  let modelosPermitidos = ['nfse', '55', '65'];
+  if (!ehGestor) {
+    const { data: cli } = await admin.from('clientes').select('id').eq('auth_user_id', userId).maybeSingle();
+    if (!cli) negar('Acesso não permitido.');
+    clienteId = cli.id;
+    origem = 'portal';
+    const { data: c } = await admin.from('emissao_config').select('portal_liberado, portal_modelos').eq('cliente_id', clienteId).maybeSingle();
+    if (b.tipo === 'emissor-status') return { ok: true, liberado: !!c?.portal_liberado, modelos: c?.portal_liberado ? (c.portal_modelos || []) : [] };
+    if (!c?.portal_liberado) negar('O emissor de notas ainda não foi liberado para a sua empresa. Fale com a CARSANT.');
+    modelosPermitidos = c.portal_modelos || [];
+    if (ACOES_SO_GESTOR.has(b.tipo)) negar('Somente o escritório pode alterar a configuração fiscal.');
+  }
+  if (!clienteId) negar('Informe o cliente.', 400);
+  const nf = await import('./_emissor-nfse.js');
+  const exigeNfse = () => { if (!modelosPermitidos.includes('nfse')) negar('Emissão de NFS-e não liberada para a sua empresa.'); };
+
+  if (b.tipo === 'emissor-info') {
+    const [{ data: cfg }, { data: cli }, { data: servicos }, { data: tomadores }, { data: notas }] = await Promise.all([
+      admin.from('emissao_config').select('tipo_empresa, portal_liberado, portal_modelos, nfse_ambiente, nfse_serie, nfse_im, nfse_fone, nfse_email, nfse_c_trib_nac, nfse_c_nbs, nfse_p_tot_trib_sn, nfse_tp_ret, nfse_descricao_padrao, nfse_c_mun, emitente, modelo, ambiente').eq('cliente_id', clienteId).maybeSingle(),
+      admin.from('clientes').select('nome, cnpj, regime, codigo_municipio_ibge').eq('id', clienteId).maybeSingle(),
+      admin.from('emissao_servicos').select('*').eq('cliente_id', clienteId).eq('ativo', true).order('descricao'),
+      admin.from('emissao_tomadores').select('*').eq('cliente_id', clienteId).order('nome').limit(1000),
+      admin.from('nfse_emitidas').select('id, ambiente, serie, n_dps, chave, numero, competencia, valor, tomador_documento, tomador_nome, descricao, status, motivo, origem, criado_em, emitido_em').eq('cliente_id', clienteId).order('criado_em', { ascending: false }).limit(300),
+    ]);
+    const { data: cert } = await admin.from('certificados_clientes').select('validade_fim, status').eq('cliente_id', clienteId).maybeSingle();
+    return { ok: true, ehGestor, config: cfg, cliente: cli, servicos: servicos || [], tomadores: tomadores || [], notas: notas || [], modelos: modelosPermitidos, certificado: cert || null, tipos: nf.TIPOS_EMPRESA };
+  }
+  if (b.tipo === 'emissor-config-salvar') {
+    const permitidos = ['tipo_empresa', 'portal_liberado', 'portal_modelos', 'nfse_ambiente', 'nfse_serie', 'nfse_im', 'nfse_fone', 'nfse_email', 'nfse_c_trib_nac', 'nfse_c_nbs', 'nfse_p_tot_trib_sn', 'nfse_tp_ret', 'nfse_descricao_padrao', 'nfse_c_mun'];
+    const linha = { cliente_id: clienteId, atualizado_em: new Date().toISOString() };
+    for (const k of permitidos) if (b.config && k in b.config) linha[k] = b.config[k] === '' ? null : b.config[k];
+    // tipo de empresa também ajusta o regime das NF-e/NFC-e (CRT)
+    if (linha.tipo_empresa && nf.TIPOS_EMPRESA[linha.tipo_empresa]) linha.crt = nf.TIPOS_EMPRESA[linha.tipo_empresa].crt;
+    if (linha.nfse_ambiente && !['producao', 'homologacao'].includes(linha.nfse_ambiente)) negar('Ambiente inválido.', 400);
+    const { error } = await admin.from('emissao_config').upsert(linha, { onConflict: 'cliente_id' });
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  }
+  if (b.tipo === 'emissor-servico-salvar') {
+    const s = b.servico || {};
+    if (!String(s.descricao || '').trim() || String(s.c_trib_nac || '').replace(/\D/g, '').length !== 6) negar('Informe a descrição e o código de tributação nacional (6 dígitos).', 400);
+    const linha = { cliente_id: clienteId, descricao: String(s.descricao).trim().slice(0, 1000), c_trib_nac: String(s.c_trib_nac).replace(/\D/g, ''), c_nbs: String(s.c_nbs || '').replace(/\D/g, '') || null, valor_padrao: Number(s.valor_padrao) > 0 ? Number(s.valor_padrao) : null };
+    const q = s.id ? admin.from('emissao_servicos').update(linha).eq('id', s.id).eq('cliente_id', clienteId) : admin.from('emissao_servicos').insert(linha);
+    const { error } = await q;
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  }
+  if (b.tipo === 'emissor-servico-excluir') {
+    const { error } = await admin.from('emissao_servicos').update({ ativo: false }).eq('id', b.id).eq('cliente_id', clienteId);
+    if (error) throw new Error(error.message);
+    return { ok: true };
+  }
+  if (b.tipo === 'emissor-nfse-emitir') {
+    exigeNfse();
+    return await nf.emitirNfseCliente(admin, { clienteId, dados: b.dados || {}, origem, userId });
+  }
+  if (b.tipo === 'emissor-nfse-cancelar') {
+    exigeNfse();
+    return await nf.cancelarNfseCliente(admin, { clienteId, notaId: b.nota_id, codigoMotivo: b.codigo_motivo, motivo: b.motivo });
+  }
+  if (b.tipo === 'emissor-nfse-danfse') {
+    return { ok: true, ...(await nf.danfseCliente(admin, { clienteId, notaId: b.nota_id })) };
+  }
+  negar('Ação desconhecida.', 400);
 }

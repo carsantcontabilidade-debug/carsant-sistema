@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { usePortalAuth } from '../contexts/PortalAuthContext'
-import { Home, Wallet, FolderOpen, MessageCircle, ShieldCheck, LogOut, Menu, X } from 'lucide-react'
+import { Home, Wallet, FolderOpen, MessageCircle, ShieldCheck, LogOut, Menu, X, Receipt } from 'lucide-react'
+import { chamarEmissor } from './EmissorNfse'
 
 const navItems = [
   { to: '/portal', icon: Home, label: 'Início', end: true },
@@ -14,7 +15,15 @@ const navItems = [
 export default function PortalLayout() {
   const { cliente, signOut, contadores } = usePortalAuth()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [emissorLiberado, setEmissorLiberado] = useState(false)
   const navigate = useNavigate()
+
+  // "Emitir notas" só aparece quando a CARSANT liberou o emissor para a empresa
+  useEffect(() => {
+    if (!cliente?.id) return
+    chamarEmissor({ tipo: 'emissor-status' }).then((r) => setEmissorLiberado(!!r.liberado)).catch(() => setEmissorLiberado(false))
+  }, [cliente?.id])
+  const itens = emissorLiberado ? [...navItems.slice(0, 3), { to: '/portal/notas', icon: Receipt, label: 'Emitir notas' }, ...navItems.slice(3)] : navItems
 
   async function handleSignOut() {
     await signOut()
@@ -27,7 +36,7 @@ export default function PortalLayout() {
         <img src="/logo.png" alt="CARSANT" className="h-10 w-auto rounded-lg" />
       </div>
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {navItems.map(({ to, icon: Icon, label, end, secao }) => {
+        {itens.map(({ to, icon: Icon, label, end, secao }) => {
           const contador = secao ? contadores[secao] : 0
           return (
             <NavLink
