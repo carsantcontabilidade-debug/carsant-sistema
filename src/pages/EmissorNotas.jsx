@@ -139,7 +139,7 @@ export default function EmissorNotas() {
                   <label className="text-sm min-w-0 sm:col-span-2"><span className="block text-gray-600 mb-1">Descrição padrão do serviço</span>
                     <input value={cfg.nfse_descricao_padrao} onChange={(e) => setCfg({ ...cfg, nfse_descricao_padrao: e.target.value })} className="w-full border border-gray-200 rounded-lg px-2 py-1.5 text-sm" /></label>
                 </div>
-                {!info?.certificado && <div className="text-xs text-red-700">Certificado A1 do cliente não está no Cofre Fiscal — importe antes de emitir.</div>}
+                {!info?.certificado && <div className="text-xs text-amber-700">Sem certificado A1 do cliente no Cofre: a emissão usará o certificado da CARSANT como procuradora. O cliente precisa ter dado procuração eletrônica à CARSANT no serviço NFS-e (Portal da Receita) e você precisa tê-la confirmado na aba "Recebidas".</div>}
               </div>
 
               <div className="card p-4 space-y-3">

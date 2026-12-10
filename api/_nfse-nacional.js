@@ -496,3 +496,6 @@ export async function baixarDanfseNacional({ chaveAcesso, ambiente, cred: credOp
   }
   return { pdfBase64: resposta.corpo.toString('base64'), nomeArquivo: `DANFSe-${chave}.pdf` };
 }
+
+// Certificado da CARSANT, usado também como procuradora (procuração eletrônica NFS-e do cliente na Receita).
+export function credenciaisCarsant() { return credenciais(); }

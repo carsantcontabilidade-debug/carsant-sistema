@@ -6,6 +6,7 @@
 // =====================================================================
 import { emitirNfseNacional, cancelarNfseNacional, baixarDanfseNacional } from './_nfse-nacional.js';
 import { carregarCertificado } from './_sefaz-dfe.js';
+import { credenciaisCarsant } from './_nfse-nacional.js';
 
 const so = (v) => String(v ?? '').replace(/\D/g, '');
 
@@ -46,9 +47,11 @@ export async function prestadorDoCliente(admin, clienteId) {
     regApTribSN: tipo.regApTribSN,
     regEspTrib: tipo.regEspTrib,
   };
-  const { cert, key } = await carregarCertificado(cnpj);
-  if (!cert || !key) throw new Error('Certificado A1 do cliente não está no Cofre Fiscal.');
-  return { cfg, cli, prest, cred: { certPem: cert, keyPem: key } };
+  // Sem A1 do cliente no Cofre (ex.: MEI só com gov.br): usa o certificado da CARSANT como procuradora.
+  // Exige procuração eletrônica do cliente para a CARSANT no serviço NFS-e (Portal da Receita), já confirmada.
+  const { cert, key } = await carregarCertificado(cnpj).catch(() => ({}));
+  if (cert && key) return { cfg, cli, prest, cred: { certPem: cert, keyPem: key }, viaProcuracao: false };
+  return { cfg, cli, prest, cred: credenciaisCarsant(), viaProcuracao: true };
 }
 
 // dados: { servico: { descricao, cTribNac?, cNbs?, cMunPrestacao? }, valor, competencia ('AAAA-MM-DD'),

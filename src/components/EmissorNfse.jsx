@@ -165,7 +165,7 @@ export default function EmissorNfse({ clienteId = null, modoPortal = false, aoAt
         <span><b className="text-gray-800">{info.cliente?.nome}</b> · {fmtDoc(info.cliente?.cnpj)}</span>
         <span>{info.tipos?.[cfg?.tipo_empresa]?.rotulo || 'Tipo de empresa não definido'}</span>
         <span>Ambiente: <b className={cfg?.nfse_ambiente === 'homologacao' ? 'text-amber-700' : 'text-gray-800'}>{cfg?.nfse_ambiente === 'homologacao' ? 'homologação (teste)' : 'produção'}</b></span>
-        <span>Certificado: {info.certificado?.validade_fim ? `válido até ${new Date(info.certificado.validade_fim + 'T12:00').toLocaleDateString('pt-BR')}` : <b className="text-red-700">não cadastrado</b>}</span>
+        <span>Certificado: {info.certificado?.validade_fim ? `válido até ${new Date(info.certificado.validade_fim + 'T12:00').toLocaleDateString('pt-BR')}` : <b className="text-amber-700">via procuração (certificado da CARSANT)</b>}</span>
       </div>
 
       {!pronto ? (
