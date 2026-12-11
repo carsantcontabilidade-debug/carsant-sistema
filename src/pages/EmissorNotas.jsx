@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import EmissorNfse, { chamarEmissor } from '../components/EmissorNfse'
-import { FileText, Settings2, Send, Loader2, CheckCircle2, AlertTriangle } from 'lucide-react'
+import EmissorNfe from '../components/EmissorNfe'
+import { FileText, Settings2, Send, Loader2, CheckCircle2, AlertTriangle, Package } from 'lucide-react'
 
-// Emissor de Notas dos clientes (escritório). NFS-e aqui; NF-e/NFC-e na Emissão em Lote.
+// Emissor de Notas dos clientes (escritório). NFS-e e NF-e avulsa aqui; NFC-e/NF-e de vendas em lote na Emissão em Lote.
 const so = (v) => String(v ?? '').replace(/\D/g, '')
 
 export default function EmissorNotas() {
@@ -71,7 +72,7 @@ export default function EmissorNotas() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-800 flex items-center gap-2"><FileText className="w-6 h-6" /> Emissor de Notas</h1>
-          <p className="text-sm text-gray-500 mt-1">Emissão de NFS-e (Padrão Nacional) pelos clientes, com o certificado do Cofre. NF-e e NFC-e em lote ficam na Emissão em Lote.</p>
+          <p className="text-sm text-gray-500 mt-1">Emissão de NFS-e (Padrão Nacional) e NF-e avulsa (venda entre empresas) dos clientes, com o certificado do Cofre. Vendas em lote ficam na Emissão em Lote.</p>
         </div>
         <select value={clienteId} onChange={(e) => setClienteId(e.target.value)} className="border border-gray-200 rounded-lg px-3 py-2 text-sm max-w-full">
           <option value="">Escolha o cliente…</option>
@@ -90,13 +91,14 @@ export default function EmissorNotas() {
       ) : (
         <>
           <div className="flex flex-wrap gap-2 border-b border-gray-200">
-            {[['nfse', 'NFS-e', FileText], ['config', 'Configuração', Settings2]].map(([id, rot, Icone]) => (
+            {[['nfse', 'NFS-e', FileText], ['nfe', 'NF-e', Package], ['config', 'Configuração', Settings2]].map(([id, rot, Icone]) => (
               <button key={id} onClick={() => setAba(id)} className={`px-3 py-2 text-sm flex items-center gap-1.5 border-b-2 -mb-px ${aba === id ? 'border-brand-600 text-brand-700 font-medium' : 'border-transparent text-gray-500'}`}><Icone className="w-4 h-4" /> {rot}</button>
             ))}
             <Link to="/emissao-lote" className="px-3 py-2 text-sm flex items-center gap-1.5 text-gray-500 hover:text-brand-700"><Send className="w-4 h-4" /> NF-e / NFC-e em lote</Link>
           </div>
 
           {aba === 'nfse' && <EmissorNfse key={`${clienteId}-${versao}`} clienteId={clienteId} />}
+          {aba === 'nfe' && <EmissorNfe key={`nfe-${clienteId}-${versao}`} clienteId={clienteId} />}
 
           {aba === 'config' && (
             <div className="space-y-4">

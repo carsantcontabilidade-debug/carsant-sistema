@@ -109,6 +109,7 @@ export function qrCodeNfce({ urlBase, chave, tpAmb, cscId, csc }) {
 // venda: { valor, produto, comprador_nome, comprador_cpf, comprador_endereco }
 // cfg: linha de emissao_config (+ emitente jsonb) ; prod: { codigo, descricao, ncm, cfop, unidade }
 export function montarXml({ cfg, venda, prod, numero, serie, modelo, ambiente, dhEmi = dhBahia(), cNF }) {
+  if (venda?.dados?.avulsa) return montarXmlAvulsa({ cfg, venda, numero, serie, ambiente, dhEmi, cNF });
   const emit = cfg.emitente || {};
   const tpAmb = ambiente === 'producao' ? '1' : '2';
   const ehNfce = modelo === '65';
@@ -204,6 +205,118 @@ export function montarXml({ cfg, venda, prod, numero, serie, modelo, ambiente, d
     supl = `<infNFeSupl><qrCode><![CDATA[${qr}]]></qrCode><urlChave>${SERVICOS['65'][amb].urlChave}</urlChave></infNFeSupl>`;
   }
   return { chave, cNF: codNF, dhEmi, xml: `<NFe xmlns="${NS}">${infNFe}${supl}</NFe>` };
+}
+
+// ---------------- NF-e avulsa (empresa para empresa, vários itens) ----------------
+// venda.dados = { avulsa: true, ambiente, serie, nat_op, ind_pres, ind_final, mod_frete, ind_pag, t_pag, x_ped, inf_cpl,
+//   dest: { doc, nome, ie, ind_ie_dest, email, fone, end: { xLgr, nro, xCpl, xBairro, cMun, xMun, UF, CEP } },
+//   itens: [{ codigo, descricao, ncm, cfop, unidade, qtd, v_unit, csosn }] }
+const r2 = (v) => Math.round(Number(v) * 100) / 100;
+export function validarAvulsa(d) {
+  const erros = [];
+  const dest = d?.dest || {};
+  const doc = so(dest.doc);
+  if (![11, 14].includes(doc.length)) erros.push('CPF/CNPJ do destinatário inválido');
+  if (!String(dest.nome || '').trim()) erros.push('Nome do destinatário');
+  const e = dest.end || {};
+  if (!String(e.xLgr || '').trim() || !String(e.xBairro || '').trim() || so(e.cMun).length !== 7 || !/^[A-Z]{2}$/.test(String(e.UF || '')) || so(e.CEP).length !== 8) erros.push('Endereço completo do destinatário (logradouro, bairro, CEP, município IBGE e UF)');
+  if (String(dest.ind_ie_dest) === '1' && !so(dest.ie)) erros.push('IE do destinatário contribuinte');
+  if (!Array.isArray(d?.itens) || !d.itens.length) erros.push('Ao menos um item');
+  (d?.itens || []).forEach((it, i) => {
+    if (!String(it.descricao || '').trim()) erros.push(`Item ${i + 1}: descrição`);
+    if (so(it.ncm).length !== 8) erros.push(`Item ${i + 1}: NCM com 8 dígitos`);
+    if (so(it.cfop).length !== 4) erros.push(`Item ${i + 1}: CFOP`);
+    if (!(Number(it.qtd) > 0)) erros.push(`Item ${i + 1}: quantidade`);
+    if (!(Number(it.v_unit) > 0)) erros.push(`Item ${i + 1}: valor unitário`);
+  });
+  if (d?.x_ped && String(d.x_ped).length > 15) erros.push('Pedido de compra com no máximo 15 caracteres');
+  return erros;
+}
+
+function montarXmlAvulsa({ cfg, venda, numero, serie, ambiente, dhEmi, cNF }) {
+  const d = venda.dados;
+  const erros = validarAvulsa(d);
+  if (erros.length) throw new Error('NF-e incompleta: ' + erros.join('; '));
+  const emit = cfg.emitente || {};
+  const tpAmb = ambiente === 'producao' ? '1' : '2';
+  const cnpj = so(emit.cnpj);
+  if (cnpj.length !== 14) throw new Error('CNPJ do emitente não configurado');
+  if (!emit.ie) throw new Error('Inscrição estadual do emitente não configurada');
+  if (!emit.xLgr || so(emit.cMun).length !== 7) throw new Error('Endereço do emitente não configurado');
+  const codNF = cNF || cnfAleatorio(numero);
+  const { chave, cDV } = montarChave({ dhEmi, cnpj, modelo: '55', serie, numero, cNF: codNF });
+  const dest = d.dest; const end = dest.end; const doc = so(dest.doc);
+  const idDest = end.UF !== (emit.uf || 'BA') ? '2' : '1';
+  const indIEDest = String(dest.ind_ie_dest || (so(dest.ie) ? '1' : '9'));
+  const indFinal = String(d.ind_final ?? (indIEDest === '1' ? '0' : '1'));
+  const indPres = String(d.ind_pres || '9');
+  const comIntermed = ['2', '3', '4', '9'].includes(indPres);
+
+  const ide =
+    `<ide><cUF>29</cUF><cNF>${codNF}</cNF><natOp>${esc(d.nat_op || cfg.nat_op || 'VENDA DE MERCADORIA')}</natOp>` +
+    `<mod>55</mod><serie>${serie}</serie><nNF>${numero}</nNF><dhEmi>${dhEmi}</dhEmi><dhSaiEnt>${dhEmi}</dhSaiEnt>` +
+    `<tpNF>1</tpNF><idDest>${idDest}</idDest><cMunFG>${so(emit.cMun)}</cMunFG>` +
+    `<tpImp>1</tpImp><tpEmis>1</tpEmis><cDV>${cDV}</cDV><tpAmb>${tpAmb}</tpAmb>` +
+    `<finNFe>1</finNFe><indFinal>${indFinal}</indFinal><indPres>${indPres}</indPres>` +
+    (comIntermed ? '<indIntermed>0</indIntermed>' : '') +
+    `<procEmi>0</procEmi><verProc>${VER_PROC}</verProc></ide>`;
+
+  const emitXml =
+    `<emit><CNPJ>${cnpj}</CNPJ><xNome>${esc(emit.xNome)}</xNome>${emit.xFant ? `<xFant>${esc(emit.xFant)}</xFant>` : ''}` +
+    `<enderEmit><xLgr>${esc(emit.xLgr)}</xLgr><nro>${esc(emit.nro || 'SN')}</nro>${emit.xCpl ? `<xCpl>${esc(emit.xCpl)}</xCpl>` : ''}` +
+    `<xBairro>${esc(emit.xBairro)}</xBairro><cMun>${so(emit.cMun)}</cMun><xMun>${esc(emit.xMun)}</xMun><UF>${emit.uf || 'BA'}</UF>` +
+    `<CEP>${so(emit.cep)}</CEP><cPais>1058</cPais><xPais>Brasil</xPais>${so(emit.fone) ? `<fone>${so(emit.fone)}</fone>` : ''}</enderEmit>` +
+    `<IE>${so(emit.ie)}</IE><CRT>${cfg.crt || '1'}</CRT></emit>`;
+
+  const nomeDest = tpAmb === '2' ? TEXTO_HOMOLOG_NFE : esc(dest.nome);
+  const foneDest = so(dest.fone);
+  const destXml =
+    `<dest>${doc.length === 11 ? `<CPF>${doc}</CPF>` : `<CNPJ>${doc}</CNPJ>`}<xNome>${nomeDest}</xNome>` +
+    `<enderDest><xLgr>${esc(end.xLgr)}</xLgr><nro>${esc(end.nro || 'SN')}</nro>${end.xCpl ? `<xCpl>${esc(end.xCpl)}</xCpl>` : ''}` +
+    `<xBairro>${esc(end.xBairro)}</xBairro><cMun>${so(end.cMun)}</cMun><xMun>${esc(end.xMun)}</xMun><UF>${end.UF}</UF>` +
+    `<CEP>${so(end.CEP)}</CEP><cPais>1058</cPais><xPais>Brasil</xPais>${foneDest.length >= 6 && foneDest.length <= 14 ? `<fone>${foneDest}</fone>` : ''}</enderDest>` +
+    `<indIEDest>${indIEDest}</indIEDest>${indIEDest === '1' ? `<IE>${so(dest.ie)}</IE>` : ''}` +
+    `${dest.email ? `<email>${esc(dest.email)}</email>` : ''}</dest>`;
+
+  const tot = { vProd: 0, vBC: 0, vICMS: 0, vPIS: 0, vCOFINS: 0 };
+  const dets = d.itens.map((it, i) => {
+    const qtd = Number(it.qtd); const vUnit = Number(it.v_unit);
+    const vProd = r2(qtd * vUnit);
+    tot.vProd = r2(tot.vProd + vProd);
+    const cfop = so(it.cfop).replace(/^[56]/, idDest === '2' ? '6' : '5');
+    const un = esc(it.unidade || 'UN');
+    const xPed = d.x_ped ? `<xPed>${esc(d.x_ped)}</xPed>` : '';
+    const prodXml =
+      `<prod><cProd>${esc(it.codigo || String(i + 1))}</cProd><cEAN>SEM GTIN</cEAN><xProd>${esc(it.descricao)}</xProd>` +
+      `<NCM>${so(it.ncm)}</NCM><CFOP>${cfop}</CFOP><uCom>${un}</uCom><qCom>${dec(qtd, 4)}</qCom>` +
+      `<vUnCom>${dec(vUnit, 10)}</vUnCom><vProd>${dec(vProd)}</vProd><cEANTrib>SEM GTIN</cEANTrib><uTrib>${un}</uTrib>` +
+      `<qTrib>${dec(qtd, 4)}</qTrib><vUnTrib>${dec(vUnit, 10)}</vUnTrib><indTot>1</indTot>${xPed}</prod>`;
+    const t = tributos({ cfg: { ...cfg, csosn: it.csosn || cfg.csosn }, valor: vProd });
+    tot.vBC = r2(tot.vBC + t.vBC); tot.vICMS = r2(tot.vICMS + t.vICMS); tot.vPIS = r2(tot.vPIS + t.vPIS); tot.vCOFINS = r2(tot.vCOFINS + t.vCOFINS);
+    return `<det nItem="${i + 1}">${prodXml}<imposto>${t.icms}${t.pis}${t.cofins}</imposto></det>`;
+  }).join('');
+
+  const total =
+    `<total><ICMSTot><vBC>${dec(tot.vBC)}</vBC><vICMS>${dec(tot.vICMS)}</vICMS><vICMSDeson>0.00</vICMSDeson><vFCP>0.00</vFCP>` +
+    `<vBCST>0.00</vBCST><vST>0.00</vST><vFCPST>0.00</vFCPST><vFCPSTRet>0.00</vFCPSTRet><vProd>${dec(tot.vProd)}</vProd>` +
+    `<vFrete>0.00</vFrete><vSeg>0.00</vSeg><vDesc>0.00</vDesc><vII>0.00</vII><vIPI>0.00</vIPI><vIPIDevol>0.00</vIPIDevol>` +
+    `<vPIS>${dec(tot.vPIS)}</vPIS><vCOFINS>${dec(tot.vCOFINS)}</vCOFINS><vOutro>0.00</vOutro><vNF>${dec(tot.vProd)}</vNF></ICMSTot></total>`;
+
+  const modFrete = ['0', '1', '2', '3', '4', '9'].includes(String(d.mod_frete)) ? String(d.mod_frete) : '9';
+  const tPag = String(d.t_pag || '15');
+  const vPag = tPag === '90' ? 0 : tot.vProd;
+  const pag =
+    `<pag><detPag><indPag>${d.ind_pag === '0' ? '0' : '1'}</indPag><tPag>${tPag}</tPag>${tPag === '99' ? `<xPag>${esc(d.x_pag || 'OUTROS')}</xPag>` : ''}` +
+    `<vPag>${dec(vPag)}</vPag></detPag></pag>`;
+  const infCpl = [d.x_ped ? `PEDIDO ${d.x_ped}` : '', d.inf_cpl || ''].filter(Boolean).join(' ').trim();
+  const infAdic = infCpl ? `<infAdic><infCpl>${esc(infCpl).slice(0, 5000)}</infCpl></infAdic>` : '';
+  const respTec = process.env.RESP_TEC_FONE && process.env.RESP_TEC_EMAIL
+    ? `<infRespTec><CNPJ>28613532000113</CNPJ><xContato>CARSANT CONTABILIDADE</xContato><email>${esc(process.env.RESP_TEC_EMAIL)}</email><fone>${so(process.env.RESP_TEC_FONE)}</fone></infRespTec>`
+    : '';
+  const infNFe =
+    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${dets}${total}` +
+    `<transp><modFrete>${modFrete}</modFrete></transp>${pag}${infAdic}${respTec}</infNFe>`;
+  return { chave, cNF: codNF, dhEmi, xml: `<NFe xmlns="${NS}">${infNFe}</NFe>`, total: tot.vProd };
 }
 
 function tributos({ cfg, valor }) {
@@ -327,6 +440,7 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
 
   let q = admin.from('vendas_importadas').select('*').eq('cliente_id', clienteId).in('status', ['pendente', 'rejeitada', 'emitindo']).order('data_venda', { ascending: true }).limit(max);
   if (ids?.length) q = q.in('id', ids.slice(0, 200));
+  else q = q.or('origem.is.null,origem.neq.avulsa'); // NF-e avulsa só é emitida quando pedida pelo id
   const { data: vendas, error: eV } = await q;
   if (eV) throw new Error('Erro lendo vendas: ' + eV.message);
 
@@ -334,9 +448,10 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
   for (const v of vendas || []) {
     if (Date.now() - inicio > limiteMs) break;
     res.processadas++;
-    const modelo = v.modelo && v.status !== 'pendente' ? v.modelo : (so(v.comprador_cpf) && v.comprador_endereco?.xLgr && cfg.modelo_com_cpf === '55' ? '55' : cfg.modelo);
-    const ambiente = cfg.ambiente;
-    const serie = modelo === '65' ? cfg.serie_nfce : cfg.serie_nfe;
+    const av = v.dados?.avulsa ? v.dados : null;
+    const modelo = av ? '55' : v.modelo && v.status !== 'pendente' ? v.modelo : (so(v.comprador_cpf) && v.comprador_endereco?.xLgr && cfg.modelo_com_cpf === '55' ? '55' : cfg.modelo);
+    const ambiente = av ? (av.ambiente === 'producao' ? 'producao' : 'homologacao') : cfg.ambiente;
+    const serie = av ? Number(av.serie) || cfg.serie_nfe || 2 : modelo === '65' ? cfg.serie_nfce : cfg.serie_nfe;
     try {
       // 1) Se já foi enviada antes (status emitindo), verifica na SEFAZ se foi autorizada
       if (v.status === 'emitindo' && v.chave_acesso && v.xml_assinado) {

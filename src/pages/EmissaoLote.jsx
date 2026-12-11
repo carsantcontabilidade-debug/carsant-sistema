@@ -107,7 +107,7 @@ export default function EmissaoLote() {
 
   async function carregarVendas() {
     let q = supabase.from('vendas_importadas').select('id, venda_id, data_venda, produto, valor, comprador_nome, comprador_cpf, status, modelo, serie, numero, ambiente, chave_acesso, motivo')
-      .eq('cliente_id', clienteId).order('data_venda', { ascending: true }).limit(500)
+      .eq('cliente_id', clienteId).or('origem.is.null,origem.neq.avulsa').order('data_venda', { ascending: true }).limit(500)
     if (filtro !== 'todas') q = q.eq('status', filtro)
     const { data } = await q
     setVendas(data || [])

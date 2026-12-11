@@ -215,6 +215,54 @@ export default async function handler(req, res) {
         }
         return res.status(200).json({ ok: true, recebidas: linhas.length, novas, ja_existiam: linhas.length - novas });
       }
+      if (b.tipo === 'emissao-avulsa-emitir') {
+        // NF-e avulsa (empresa para empresa): grava a nota e emite na hora. Uma nota rejeitada é
+        // corrigida e reenviada com o MESMO número (sem pular numeração).
+        const d = b.dados || {};
+        const erros = em.validarAvulsa(d);
+        if (erros.length) return res.status(400).json({ ok: false, erro: 'Confira: ' + erros.join('; ') });
+        const itens = d.itens.map((it) => ({
+          codigo: String(it.codigo || '').slice(0, 60), descricao: String(it.descricao).trim().slice(0, 120), ncm: String(it.ncm).replace(/\D/g, ''),
+          cfop: String(it.cfop).replace(/\D/g, ''), unidade: String(it.unidade || 'UN').trim().slice(0, 6).toUpperCase(),
+          qtd: Number(it.qtd), v_unit: Number(it.v_unit), csosn: it.csosn ? String(it.csosn).replace(/\D/g, '') : null,
+        }));
+        const dest = d.dest;
+        const dados = {
+          avulsa: true, ambiente: d.ambiente === 'producao' ? 'producao' : 'homologacao', serie: Math.max(1, Math.min(889, Number(d.serie) || 2)),
+          nat_op: String(d.nat_op || 'VENDA DE MERCADORIA').slice(0, 60), ind_pres: String(d.ind_pres || '9'), ind_final: d.ind_final != null ? String(d.ind_final) : null,
+          mod_frete: String(d.mod_frete ?? '9'), ind_pag: String(d.ind_pag ?? '1'), t_pag: String(d.t_pag || '15'),
+          x_ped: d.x_ped ? String(d.x_ped).trim().slice(0, 15) : null, inf_cpl: d.inf_cpl ? String(d.inf_cpl).slice(0, 4000) : null,
+          dest: {
+            doc: String(dest.doc).replace(/\D/g, ''), nome: String(dest.nome).trim().slice(0, 60), ie: String(dest.ie || '').replace(/\D/g, ''),
+            ind_ie_dest: String(dest.ind_ie_dest || (String(dest.ie || '').replace(/\D/g, '') ? '1' : '9')), email: dest.email ? String(dest.email).trim().slice(0, 60) : null,
+            fone: String(dest.fone || '').replace(/\D/g, ''), end: { ...dest.end, UF: String(dest.end.UF).toUpperCase() },
+          },
+          itens,
+        };
+        if (dados.dest.end.UF.length !== 2) return res.status(400).json({ ok: false, erro: 'UF do destinatário inválida.' });
+        const valor = itens.reduce((acc, it) => Math.round((acc + Math.round(it.qtd * it.v_unit * 100) / 100) * 100) / 100, 0);
+        const linha = {
+          produto: (itens[0].descricao + (itens.length > 1 ? ` (+${itens.length - 1} itens)` : '')).slice(0, 200), valor,
+          comprador_nome: dados.dest.nome, comprador_cpf: dados.dest.doc, comprador_endereco: dados.dest.end, dados,
+        };
+        let id = b.id || null;
+        if (id) {
+          const { data: atual } = await admin.from('vendas_importadas').select('id, status, origem, ambiente, serie').eq('id', id).eq('cliente_id', clienteId).maybeSingle();
+          if (!atual || atual.origem !== 'avulsa') return res.status(404).json({ ok: false, erro: 'Nota avulsa não encontrada.' });
+          if (!['pendente', 'rejeitada'].includes(atual.status)) return res.status(409).json({ ok: false, erro: 'Só dá para corrigir e reenviar nota pendente ou rejeitada.' });
+          const { error } = await admin.from('vendas_importadas').update({ ...linha, status: 'pendente' }).eq('id', id);
+          if (error) throw new Error(error.message);
+        } else {
+          const { data: nova, error } = await admin.from('vendas_importadas').insert({
+            ...linha, cliente_id: clienteId, origem: 'avulsa', venda_id: `AV-${Date.now()}`, data_venda: new Date().toISOString().slice(0, 10), status: 'pendente',
+          }).select('id').single();
+          if (error) throw new Error(error.message);
+          id = nova.id;
+        }
+        const r = await em.emitirLote(admin, { clienteId, ids: [id], max: 1 });
+        const { data: v } = await admin.from('vendas_importadas').select('id, status, modelo, serie, numero, ambiente, chave_acesso, protocolo, motivo, valor').eq('id', id).maybeSingle();
+        return res.status(200).json({ ok: true, nota: v, resultado: r.detalhes?.[0] || null });
+      }
       if (b.tipo === 'emissao-status') {
         const { data: cfg } = await admin.from('emissao_config').select('emitente, modelo, ambiente').eq('cliente_id', clienteId).maybeSingle();
         return res.status(200).json({ ok: true, ...(await em.statusServico({ cnpj: cfg?.emitente?.cnpj, modelo: b.modelo || cfg?.modelo || '65', ambiente: b.ambiente || cfg?.ambiente })) });
