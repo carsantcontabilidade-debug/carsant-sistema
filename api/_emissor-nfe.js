@@ -13,8 +13,12 @@ import { carregarCertificado, postSoapSeguro, tagXml, interpretarDocumento, grav
 
 const NS = 'http://www.portalfiscal.inf.br/nfe';
 // SEFAZ-BA exige o escritório de contabilidade no autXML da NF-e (rejeição 486). CNPJ da CARSANT.
+// Se o cliente não tem a CARSANT vinculada no cadastro da SEFAZ-BA (rejeição 487), usa o CNPJ da
+// própria SEFAZ-BA, como ela orienta; a escolha fica gravada em emissao_config.emitente.aut_xml.
 const AUTXML_ESCRITORIO = '28613532000113';
-const autXmlEscritorio = () => `<autXML><CNPJ>${AUTXML_ESCRITORIO}</CNPJ></autXML>`;
+export const AUTXML_SEFAZ_BA = '13937073000156';
+const autXmlDoc = (cfg) => so(cfg?.emitente?.aut_xml) || AUTXML_ESCRITORIO;
+const autXmlEscritorio = (cfg) => { const d = autXmlDoc(cfg); return `<autXML>${d.length === 11 ? `<CPF>${d}</CPF>` : `<CNPJ>${d}</CNPJ>`}</autXML>`; };
 const VER_PROC = 'CARSANT-EMISSOR 1.0';
 const LIMITE_TEMPO_MS = 45000;
 
@@ -196,7 +200,7 @@ export function montarXml({ cfg, venda, prod, numero, serie, modelo, ambiente, d
     : '';
 
   const infNFe =
-    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${ehNfce ? '' : autXmlEscritorio()}${det}${total}` +
+    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${ehNfce ? '' : autXmlEscritorio(cfg)}${det}${total}` +
     `<transp><modFrete>9</modFrete></transp>${pag}${intermed}${infAdic}${respTec}</infNFe>`;
 
   let supl = '';
@@ -317,7 +321,7 @@ function montarXmlAvulsa({ cfg, venda, numero, serie, ambiente, dhEmi, cNF }) {
     ? `<infRespTec><CNPJ>28613532000113</CNPJ><xContato>CARSANT CONTABILIDADE</xContato><email>${esc(process.env.RESP_TEC_EMAIL)}</email><fone>${so(process.env.RESP_TEC_FONE)}</fone></infRespTec>`
     : '';
   const infNFe =
-    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${autXmlEscritorio()}${dets}${total}` +
+    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${autXmlEscritorio(cfg)}${dets}${total}` +
     `<transp><modFrete>${modFrete}</modFrete></transp>${pag}${infAdic}${respTec}</infNFe>`;
   return { chave, cNF: codNF, dhEmi, xml: `<NFe xmlns="${NS}">${infNFe}</NFe>`, total: tot.vProd };
 }
@@ -480,10 +484,20 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
         status: 'emitindo', modelo, serie, numero, ambiente, chave_acesso: m.chave, xml_assinado: assinado,
         tentativas: (v.tentativas || 0) + 1, motivo: null,
       }).eq('id', v.id);
-      const r = await autorizar({ xmlAssinado: assinado, modelo, ambiente, cert, key });
+      let r = await autorizar({ xmlAssinado: assinado, modelo, ambiente, cert, key });
+      let m2 = m, assinado2 = assinado;
+      if (r.cStat === '487' && modelo === '55' && autXmlDoc(cfg) !== AUTXML_SEFAZ_BA) {
+        // escritório não vinculado ao cliente na SEFAZ-BA: grava o CNPJ da SEFAZ no autXML e reenvia (mesmo número)
+        cfg.emitente = { ...(cfg.emitente || {}), aut_xml: AUTXML_SEFAZ_BA };
+        await admin.from('emissao_config').update({ emitente: cfg.emitente }).eq('cliente_id', clienteId);
+        m2 = montarXml({ cfg, venda: v, prod, numero, serie, modelo, ambiente });
+        assinado2 = assinarNFe(m2.xml, m2.chave, { cert, key });
+        await admin.from('vendas_importadas').update({ chave_acesso: m2.chave, xml_assinado: assinado2 }).eq('id', v.id);
+        r = await autorizar({ xmlAssinado: assinado2, modelo, ambiente, cert, key });
+      }
       if (['100', '150'].includes(r.cStat) && r.protNFe) {
-        await concluir(admin, { v: { ...v, modelo, serie, numero, ambiente, chave_acesso: m.chave }, cfg, xmlAssinado: assinado, protNFe: r.protNFe, nProt: r.nProt });
-        res.emitidas++; res.detalhes.push({ id: v.id, ok: true, numero, chave: m.chave });
+        await concluir(admin, { v: { ...v, modelo, serie, numero, ambiente, chave_acesso: m2.chave }, cfg, xmlAssinado: assinado2, protNFe: r.protNFe, nProt: r.nProt });
+        res.emitidas++; res.detalhes.push({ id: v.id, ok: true, numero, chave: m2.chave });
       } else if (r.cStat === '204' || r.cStat === '539') {
         // duplicidade: consulta a chave registrada na SEFAZ na próxima rodada
         await admin.from('vendas_importadas').update({ motivo: `${r.cStat} - ${r.xMotivo}` }).eq('id', v.id);
