@@ -17,8 +17,12 @@ const NS = 'http://www.portalfiscal.inf.br/nfe';
 // própria SEFAZ-BA, como ela orienta; a escolha fica gravada em emissao_config.emitente.aut_xml.
 const AUTXML_ESCRITORIO = '28613532000113';
 export const AUTXML_SEFAZ_BA = '13937073000156';
-const autXmlDoc = (cfg) => so(cfg?.emitente?.aut_xml) || AUTXML_ESCRITORIO;
-const autXmlEscritorio = (cfg) => { const d = autXmlDoc(cfg); return `<autXML>${d.length === 11 ? `<CPF>${d}</CPF>` : `<CNPJ>${d}</CNPJ>`}</autXML>`; };
+// Padrão: CNPJ da CARSANT e da SEFAZ-BA no autXML. emitente.aut_xml = CNPJ da SEFAZ → só ele.
+const autXmlDoc = (cfg) => so(cfg?.emitente?.aut_xml) || 'padrao';
+const autXmlEscritorio = (cfg) => {
+  const docs = autXmlDoc(cfg) === 'padrao' ? [AUTXML_ESCRITORIO, AUTXML_SEFAZ_BA] : [autXmlDoc(cfg)];
+  return docs.map((d) => `<autXML>${d.length === 11 ? `<CPF>${d}</CPF>` : `<CNPJ>${d}</CNPJ>`}</autXML>`).join('');
+};
 const VER_PROC = 'CARSANT-EMISSOR 1.0';
 const LIMITE_TEMPO_MS = 45000;
 
