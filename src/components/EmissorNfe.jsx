@@ -305,7 +305,7 @@ export default function EmissorNfe({ clienteId }) {
                   const [rot, cor] = STATUS[v.status] || [v.status, 'bg-gray-100']
                   return (
                     <tr key={v.id} className="border-b last:border-0 align-top">
-                      <td className="p-2 whitespace-nowrap">{v.data_venda ? new Date(v.data_venda + 'T12:00').toLocaleDateString('pt-BR') : '-'}</td>
+                      <td className="p-2 whitespace-nowrap">{v.data_venda ? new Date(String(v.data_venda).slice(0, 10) + 'T12:00').toLocaleDateString('pt-BR') : '-'}</td>
                       <td className="p-2 whitespace-nowrap">{v.numero ? `${v.numero}/${v.serie}` : '-'}{v.ambiente !== 'producao' && <span className="ml-1 text-xs text-amber-700">(homolog.)</span>}</td>
                       <td className="p-2">{v.comprador_nome}<div className="text-xs text-gray-500 break-all">{v.chave_acesso && v.status === 'emitida' ? v.chave_acesso : v.motivo}</div></td>
                       <td className="p-2 text-right whitespace-nowrap">{moeda(v.valor)}</td>
