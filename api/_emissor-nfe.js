@@ -437,7 +437,7 @@ const montarProc = (nfe, prot) =>
 
 // ---------------- emissão em lote ----------------
 // Emite as vendas indicadas (ou as próximas pendentes) do cliente, até o limite de tempo.
-export async function emitirLote(admin, { clienteId, ids = null, max = 25, limiteMs = LIMITE_TEMPO_MS }) {
+export async function emitirLote(admin, { clienteId, ids = null, max = 25, limiteMs = LIMITE_TEMPO_MS, status = ['pendente', 'rejeitada', 'emitindo'] }) {
   const inicio = Date.now();
   const { data: cfg, error: eCfg } = await admin.from('emissao_config').select('*').eq('cliente_id', clienteId).maybeSingle();
   if (eCfg || !cfg) throw new Error('Configuração de emissão não encontrada para este cliente');
@@ -449,7 +449,7 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
   const mapa = new Map((produtos || []).map((p) => [p.nome_origem, p]));
   const padrao = { codigo: cfg.prod_codigo || '1', descricao: cfg.prod_descricao, ncm: cfg.ncm_padrao, cfop: cfg.cfop_padrao, unidade: cfg.unidade };
 
-  let q = admin.from('vendas_importadas').select('*').eq('cliente_id', clienteId).in('status', ['pendente', 'rejeitada', 'emitindo']).order('data_venda', { ascending: true }).limit(max);
+  let q = admin.from('vendas_importadas').select('*').eq('cliente_id', clienteId).in('status', status).order('data_venda', { ascending: true }).limit(max);
   if (ids?.length) q = q.in('id', ids.slice(0, 200));
   else q = q.or('origem.is.null,origem.neq.avulsa'); // NF-e avulsa só é emitida quando pedida pelo id
   const { data: vendas, error: eV } = await q;
@@ -565,4 +565,55 @@ export async function cancelarNota(admin, { clienteId, vendaId, justificativa })
   await admin.from('vendas_importadas').update({ status: 'cancelada', motivo: `Cancelada (prot. ${nProtCanc}): ${just}`.slice(0, 500) }).eq('id', v.id);
   await admin.from('documentos_fiscais').update({ situacao_nfe: '3' }).eq('chave_acesso', v.chave_acesso);
   return { cStat, xMotivo, protocolo: nProtCanc };
+}
+
+// ---------------- trava de emissão (uma de cada vez por cliente) ----------------
+// Evita que a rotina automática e a tela emitam a mesma venda ao mesmo tempo.
+export async function pegarTrava(admin, clienteId, segundos = 58) {
+  const agora = new Date();
+  const ate = new Date(agora.getTime() + segundos * 1000).toISOString();
+  const { data } = await admin.from('emissao_config').update({ email_trava_ate: ate })
+    .eq('cliente_id', clienteId).or(`email_trava_ate.is.null,email_trava_ate.lt.${agora.toISOString()}`).select('cliente_id');
+  if (data?.length) return true;
+  // sem configuração ainda: não há o que travar (a emissão vai avisar que falta configurar)
+  const { data: existe } = await admin.from('emissao_config').select('cliente_id').eq('cliente_id', clienteId).maybeSingle();
+  return !existe;
+}
+export async function soltarTrava(admin, clienteId) {
+  await admin.from('emissao_config').update({ email_trava_ate: null }).eq('cliente_id', clienteId);
+}
+
+// ---------------- rotina automática (chamada a cada minuto pelo agendador do Supabase) ----------------
+// 1) a cada 10 minutos lê a caixa de e-mail (XML + planilhas de vendas);
+// 2) emite as vendas pendentes dos clientes com emissão automática ligada (até ~40 s por chamada).
+export async function rotinaEmissao(admin, { lerCaixa }) {
+  const inicio = Date.now();
+  const res = { caixa: null, clientes: [] };
+  if (new Date().getUTCMinutes() % 10 === 0) {
+    try { res.caixa = await lerCaixa(admin, { limiteMs: 20000 }); } catch (e) { res.caixa = { erro: e.message }; }
+  }
+  const { data: cfgs } = await admin.from('emissao_config').select('cliente_id').eq('email_auto_emitir', true).eq('email_auto_pausado', false);
+  for (const c of cfgs || []) {
+    const resta = 48000 - (Date.now() - inicio);
+    if (resta < 8000) break;
+    const { count } = await admin.from('vendas_importadas').select('id', { count: 'exact', head: true })
+      .eq('cliente_id', c.cliente_id).in('status', ['pendente', 'emitindo']).or('origem.is.null,origem.neq.avulsa');
+    if (!count) continue;
+    if (!(await pegarTrava(admin, c.cliente_id))) { res.clientes.push({ cliente_id: c.cliente_id, ocupado: true }); continue; }
+    try {
+      const r = await emitirLote(admin, { clienteId: c.cliente_id, max: 60, limiteMs: resta - 6000, status: ['pendente', 'emitindo'] });
+      res.clientes.push({ cliente_id: c.cliente_id, emitidas: r.emitidas, rejeitadas: r.rejeitadas, erros: r.erros, restantes: r.restantes });
+      // trava de segurança: muitas falhas e nenhuma nota → pausa a emissão automática e registra o motivo
+      if (r.emitidas === 0 && (r.rejeitadas + r.erros) >= 3) {
+        const motivo = (r.detalhes || []).find((d) => !d.ok)?.motivo || 'falhas seguidas na emissão';
+        await admin.from('emissao_config').update({ email_auto_pausado: true, email_pausa_motivo: `${new Date().toISOString().slice(0, 16)} — ${String(motivo).slice(0, 300)}` }).eq('cliente_id', c.cliente_id);
+      }
+    } catch (e) {
+      res.clientes.push({ cliente_id: c.cliente_id, erro: e.message });
+      await admin.from('emissao_config').update({ email_auto_pausado: true, email_pausa_motivo: `${new Date().toISOString().slice(0, 16)} — ${String(e.message).slice(0, 300)}` }).eq('cliente_id', c.cliente_id);
+    } finally {
+      await soltarTrava(admin, c.cliente_id);
+    }
+  }
+  return { ok: true, ...res };
 }

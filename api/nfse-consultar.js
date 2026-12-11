@@ -27,6 +27,22 @@ export default async function handler(req, res) {
     }
   }
 
+  // Emissão automática (agendador do Supabase, a cada minuto). O token fica numa tabela
+  // que só o servidor lê (rotina_tokens); o agendador do Supabase envia o mesmo token.
+  if (req.method === 'GET' && req.query?.rotina === 'emissao') {
+    try {
+      const adminCron = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+      const recebido = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const { data: tk } = await adminCron.from('rotina_tokens').select('token').eq('nome', 'emissao').maybeSingle();
+      if (!tk?.token || !recebido || recebido.length !== tk.token.length || recebido !== tk.token) return res.status(401).json({ error: 'Não autorizado.' });
+      const em = await import('./_emissor-nfe.js');
+      const { lerCaixaXml } = await import('./_email-xml.js');
+      return res.status(200).json(await em.rotinaEmissao(adminCron, { lerCaixa: lerCaixaXml }));
+    } catch (e) {
+      return res.status(500).json({ ok: false, erro: e.message });
+    }
+  }
+
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return res.status(405).json({ error: 'Método não permitido' });
@@ -268,7 +284,28 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, ...(await em.statusServico({ cnpj: cfg?.emitente?.cnpj, modelo: b.modelo || cfg?.modelo || '65', ambiente: b.ambiente || cfg?.ambiente })) });
       }
       if (b.tipo === 'emissao-emitir') {
-        return res.status(200).json({ ok: true, ...(await em.emitirLote(admin, { clienteId, ids: b.ids, max: Math.min(Number(b.max) || 20, 40) })) });
+        if (!(await em.pegarTrava(admin, clienteId))) return res.status(409).json({ ok: false, erro: 'A emissão automática deste cliente está rodando agora. Aguarde um minuto e tente de novo.' });
+        try {
+          return res.status(200).json({ ok: true, ...(await em.emitirLote(admin, { clienteId, ids: b.ids, max: Math.min(Number(b.max) || 20, 40) })) });
+        } finally { await em.soltarTrava(admin, clienteId); }
+      }
+      if (b.tipo === 'emissao-email-ler') {
+        const [{ data: cfg }, { data: lista }] = await Promise.all([
+          admin.from('emissao_config').select('email_remetentes, email_auto_emitir, email_limite_valor, email_auto_pausado, email_pausa_motivo').eq('cliente_id', clienteId).maybeSingle(),
+          admin.from('emissao_planilhas_email').select('*').eq('cliente_id', clienteId).order('recebido_em', { ascending: false }).limit(30),
+        ]);
+        return res.status(200).json({ ok: true, config: cfg || {}, planilhas: lista || [], caixa: process.env.XML_EMAIL_USER || null });
+      }
+      if (b.tipo === 'emissao-email-salvar') {
+        const remetentes = [...new Set((b.remetentes || []).map((e) => String(e).trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)))].slice(0, 5);
+        const linha = {
+          cliente_id: clienteId, email_remetentes: remetentes.length ? remetentes : null, email_auto_emitir: !!b.auto_emitir && remetentes.length > 0,
+          email_limite_valor: Number(b.limite_valor) > 0 ? Number(b.limite_valor) : null, atualizado_em: new Date().toISOString(),
+        };
+        if (b.retomar) { linha.email_auto_pausado = false; linha.email_pausa_motivo = null; }
+        const { error } = await admin.from('emissao_config').upsert(linha, { onConflict: 'cliente_id' });
+        if (error) throw new Error(error.message);
+        return res.status(200).json({ ok: true });
       }
       if (b.tipo === 'emissao-cancelar') {
         return res.status(200).json({ ok: true, ...(await em.cancelarNota(admin, { clienteId, vendaId: b.venda_id, justificativa: b.justificativa })) });

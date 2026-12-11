@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { lerPlanilha } from '../lib/fiscalArquivos'
-import { Loader2, Upload, Send, Square, Settings2, ListChecks, PlugZap, AlertTriangle, CheckCircle2, Wand2, EyeOff, Undo2, XCircle } from 'lucide-react'
+import PlanilhaEmail from '../components/PlanilhaEmail'
+import { Loader2, Upload, Send, Square, Settings2, ListChecks, PlugZap, AlertTriangle, CheckCircle2, Wand2, EyeOff, Undo2, XCircle, Mail } from 'lucide-react'
 
 // Emissão de NFC-e / NF-e em lote a partir das vendas (planilha da plataforma ou, depois, API).
 // Tudo que fala com a SEFAZ roda no servidor; aqui só a tela e a leitura da planilha.
@@ -287,12 +288,14 @@ export default function EmissaoLote() {
           </div>
 
           <div className="flex flex-wrap gap-2 border-b border-gray-200">
-            {[['vendas', 'Vendas e emissão', ListChecks], ['config', 'Configuração fiscal', Settings2]].map(([id, rot, Icone]) => (
+            {[['vendas', 'Vendas e emissão', ListChecks], ['email', 'Planilha por e-mail', Mail], ['config', 'Configuração fiscal', Settings2]].map(([id, rot, Icone]) => (
               <button key={id} onClick={() => setAba(id)} className={`px-3 py-2 text-sm flex items-center gap-1.5 border-b-2 -mb-px ${aba === id ? 'border-brand-600 text-brand-700 font-medium' : 'border-transparent text-gray-500'}`}>
                 <Icone className="w-4 h-4" /> {rot}
               </button>
             ))}
           </div>
+
+          {aba === 'email' && <PlanilhaEmail key={clienteId} clienteId={clienteId} aoMudar={carregarVendas} />}
 
           {aba === 'config' && (
             <div className="space-y-4">
