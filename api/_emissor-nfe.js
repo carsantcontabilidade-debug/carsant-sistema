@@ -12,6 +12,9 @@ import { SignedXml } from 'xml-crypto';
 import { carregarCertificado, postSoapSeguro, tagXml, interpretarDocumento, gravarLote, assinarEvento, certificadoTitular } from './_sefaz-dfe.js';
 
 const NS = 'http://www.portalfiscal.inf.br/nfe';
+// SEFAZ-BA exige o escritório de contabilidade no autXML da NF-e (rejeição 486). CNPJ da CARSANT.
+const AUTXML_ESCRITORIO = '28613532000113';
+const autXmlEscritorio = () => `<autXML><CNPJ>${AUTXML_ESCRITORIO}</CNPJ></autXML>`;
 const VER_PROC = 'CARSANT-EMISSOR 1.0';
 const LIMITE_TEMPO_MS = 45000;
 
@@ -193,7 +196,7 @@ export function montarXml({ cfg, venda, prod, numero, serie, modelo, ambiente, d
     : '';
 
   const infNFe =
-    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${det}${total}` +
+    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${ehNfce ? '' : autXmlEscritorio()}${det}${total}` +
     `<transp><modFrete>9</modFrete></transp>${pag}${intermed}${infAdic}${respTec}</infNFe>`;
 
   let supl = '';
@@ -314,7 +317,7 @@ function montarXmlAvulsa({ cfg, venda, numero, serie, ambiente, dhEmi, cNF }) {
     ? `<infRespTec><CNPJ>28613532000113</CNPJ><xContato>CARSANT CONTABILIDADE</xContato><email>${esc(process.env.RESP_TEC_EMAIL)}</email><fone>${so(process.env.RESP_TEC_FONE)}</fone></infRespTec>`
     : '';
   const infNFe =
-    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${dets}${total}` +
+    `<infNFe versao="4.00" Id="NFe${chave}">${ide}${emitXml}${destXml}${autXmlEscritorio()}${dets}${total}` +
     `<transp><modFrete>${modFrete}</modFrete></transp>${pag}${infAdic}${respTec}</infNFe>`;
   return { chave, cNF: codNF, dhEmi, xml: `<NFe xmlns="${NS}">${infNFe}</NFe>`, total: tot.vProd };
 }
