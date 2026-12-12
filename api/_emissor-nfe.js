@@ -168,7 +168,10 @@ export function montarXml({ cfg, venda, prod, numero, serie, modelo, ambiente, d
         `<xBairro>${esc(end.xBairro || 'NAO INFORMADO')}</xBairro><cMun>${so(end.cMun)}</cMun><xMun>${esc(end.xMun)}</xMun><UF>${end.UF}</UF>` +
         `${so(end.CEP) ? `<CEP>${so(end.CEP)}</CEP>` : ''}<cPais>1058</cPais><xPais>Brasil</xPais></enderDest>`
       : '';
-    destXml = `<dest>${cpf.length === 11 ? `<CPF>${cpf}</CPF>` : `<CNPJ>${cpf}</CNPJ>`}${nome ? `<xNome>${nome}</xNome>` : ''}${enderDest}<indIEDest>9</indIEDest></dest>`;
+    // destinatário contribuinte (IE ativa conferida na SEFAZ) → indIEDest 1 + IE; demais → 9 (não contribuinte)
+    const ieDest = cpf.length === 14 && !ehNfce ? so(end?.IE) : '';
+    destXml = `<dest>${cpf.length === 11 ? `<CPF>${cpf}</CPF>` : `<CNPJ>${cpf}</CNPJ>`}${nome ? `<xNome>${nome}</xNome>` : ''}${enderDest}` +
+      `${ieDest ? `<indIEDest>1</indIEDest><IE>${ieDest}</IE>` : '<indIEDest>9</indIEDest>'}</dest>`;
   }
 
   const xProd = ehNfce && tpAmb === '2' ? TEXTO_HOMOLOG : esc(prod.descricao || venda.produto || 'PRODUTO');

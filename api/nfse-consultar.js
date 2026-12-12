@@ -310,6 +310,80 @@ export default async function handler(req, res) {
       if (b.tipo === 'emissao-cancelar') {
         return res.status(200).json({ ok: true, ...(await em.cancelarNota(admin, { clienteId, vendaId: b.venda_id, justificativa: b.justificativa })) });
       }
+      if (b.tipo === 'emissao-cnpj-analisar') {
+        // Lista de empresas (Empresa, CNPJ, Valor, Observação) → acha a venda, consulta situação e IE.
+        const cc = await import('./_consulta-cadastro.js');
+        const { data: cfg } = await admin.from('emissao_config').select('emitente').eq('cliente_id', clienteId).maybeSingle();
+        const certCnpj = String(cfg?.emitente?.cnpj || '').replace(/\D/g, '');
+        const desde = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+        const vendas = [];
+        for (let de = 0; de < 20000; de += 1000) {
+          const { data } = await admin.from('vendas_importadas').select('id, venda_id, comprador_nome, valor, status, numero, modelo, data_venda')
+            .eq('cliente_id', clienteId).or('origem.is.null,origem.neq.avulsa').in('status', ['pendente', 'ignorada', 'emitida', 'rejeitada']).gte('data_venda', desde).range(de, de + 999);
+          vendas.push(...(data || []));
+          if (!data || data.length < 1000) break;
+        }
+        const usadas = new Set((b.usadas || []).map(String));
+        const out = [];
+        for (const it of (b.itens || []).slice(0, 6)) {
+          const cnpj = String(it.cnpj || '').replace(/\D/g, '');
+          const r = { empresa: String(it.empresa || '').slice(0, 150), cnpj, valor: Number(it.valor), obs: String(it.obs || '').slice(0, 300) };
+          const m = cc.casarVenda(r.empresa, r.valor, vendas, usadas);
+          if (m) { usadas.add(m.venda.id); r.venda = { id: m.venda.id, venda_id: m.venda.venda_id, nome: m.venda.comprador_nome, status: m.venda.status, numero: m.venda.numero, modelo: m.venda.modelo }; }
+          if (cnpj.length !== 14) { r.sugestao = 'manual'; r.motivo = 'CNPJ não definido'; out.push(r); continue; }
+          const pub = await cc.dadosCnpj(cnpj);
+          r.situacao = pub?.situacao || null;
+          r.uf = (String(r.obs).match(/\/\s*([A-Z]{2})\b/) || [])[1] || pub?.uf || null;
+          r.razao = pub?.razao || r.empresa;
+          r.ender = pub?.ender || null;
+          if (pub && pub.situacao && pub.situacao !== 'ATIVA') { r.sugestao = 'nfce'; r.motivo = `CNPJ ${pub.situacao.toLowerCase()}`; out.push(r); continue; }
+          try {
+            const c = await cc.consultarCadastro({ certCnpj, uf: r.uf, cnpj });
+            if (!c.suportado) { r.sugestao = 'manual'; r.motivo = `${r.uf || 'UF ?'} não oferece consulta de cadastro — conferir IE no SINTEGRA`; }
+            else {
+              r.cstat = c.cStat; r.xmotivo = c.xMotivo;
+              const ativa = c.cadastros.find((x) => x.ativa && x.ie);
+              if (ativa) {
+                r.ie = ativa.ie; r.sugestao = 'nfe'; r.motivo = `IE ${ativa.ie} ativa (${r.uf})`;
+                if (ativa.ender?.xLgr && ativa.ender?.cMun) r.ender = ativa.ender;
+                if (ativa.xNome) r.razao = ativa.xNome;
+              } else if (c.cadastros.length) { r.sugestao = 'nfce'; r.motivo = `IE ${c.cadastros[0].ie || ''} não habilitada (${r.uf})`; }
+              else if (['259', '264'].includes(String(c.cStat)) || /n[aã]o cadastrad|n[aã]o encontrad|nenhum/i.test(c.xMotivo || '')) { r.sugestao = 'nfce'; r.motivo = `Sem IE em ${r.uf} (${c.cStat} ${c.xMotivo})`; }
+              else { r.sugestao = 'manual'; r.motivo = `Resposta da SEFAZ-${r.uf}: ${c.cStat || c.http} ${c.xMotivo || c.bruto || ''}`.slice(0, 200); }
+            }
+          } catch (e) { r.sugestao = 'manual'; r.motivo = `Falha na consulta (${r.uf}): ${e.message}`.slice(0, 200); }
+          if (!r.venda) { r.sugestao = 'manual'; r.motivo = `Venda não encontrada na importação. ${r.motivo || ''}`.trim(); }
+          out.push(r);
+        }
+        return res.status(200).json({ ok: true, itens: out });
+      }
+      if (b.tipo === 'emissao-cnpj-aplicar') {
+        // nfe → a venda volta para a fila com CNPJ, razão, endereço e IE (sai NF-e modelo 55 pelo lote)
+        // nfce → a venda volta para a fila sem identificar o comprador (sai NFC-e)
+        const feitos = { nfe: 0, nfce: 0, ignorados: 0 };
+        for (const d of (b.decisoes || []).slice(0, 200)) {
+          const { data: v } = await admin.from('vendas_importadas').select('id, status').eq('id', d.venda_uuid).eq('cliente_id', clienteId).maybeSingle();
+          if (!v || !['ignorada', 'pendente', 'rejeitada'].includes(v.status)) { feitos.ignorados++; continue; }
+          if (d.acao === 'nfe') {
+            const e = d.ender || {};
+            const cnpj = String(d.cnpj || '').replace(/\D/g, '');
+            if (cnpj.length !== 14 || !e.xLgr || String(e.cMun || '').replace(/\D/g, '').length !== 7 || !String(d.ie || '').replace(/\D/g, '')) { feitos.ignorados++; continue; }
+            await admin.from('vendas_importadas').update({
+              status: 'pendente', motivo: null,
+              comprador_cpf: cnpj, comprador_nome: String(d.razao || '').trim().slice(0, 60),
+              comprador_endereco: { ...e, IE: String(d.ie).replace(/\D/g, '') },
+            }).eq('id', v.id);
+            feitos.nfe++;
+          } else if (d.acao === 'nfce') {
+            await admin.from('vendas_importadas').update({ status: 'pendente', motivo: null, comprador_cpf: null, comprador_endereco: null }).eq('id', v.id);
+            feitos.nfce++;
+          } else if (d.acao === 'nao_emitir') {
+            await admin.from('vendas_importadas').update({ status: 'ignorada', motivo: String(d.motivo || 'Não emitir (decisão do escritório)').slice(0, 300) }).eq('id', v.id);
+            feitos.ignorados++;
+          }
+        }
+        return res.status(200).json({ ok: true, ...feitos });
+      }
       if (b.tipo === 'emissao-ignorar') {
         const { error } = await admin.from('vendas_importadas').update({ status: b.desfazer ? 'pendente' : 'ignorada' })
           .eq('cliente_id', clienteId).in('id', (b.ids || []).slice(0, 1000)).in('status', b.desfazer ? ['ignorada'] : ['pendente', 'rejeitada']);

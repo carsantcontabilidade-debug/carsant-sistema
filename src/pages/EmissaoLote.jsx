@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { lerPlanilha } from '../lib/fiscalArquivos'
 import PlanilhaEmail from '../components/PlanilhaEmail'
-import { Loader2, Upload, Send, Square, Settings2, ListChecks, PlugZap, AlertTriangle, CheckCircle2, Wand2, EyeOff, Undo2, XCircle, Mail } from 'lucide-react'
+import VendasEmpresas from '../components/VendasEmpresas'
+import { Loader2, Upload, Send, Square, Settings2, ListChecks, PlugZap, AlertTriangle, CheckCircle2, Wand2, EyeOff, Undo2, XCircle, Mail, Building2 } from 'lucide-react'
 
 // Emissão de NFC-e / NF-e em lote a partir das vendas (planilha da plataforma ou, depois, API).
 // Tudo que fala com a SEFAZ roda no servidor; aqui só a tela e a leitura da planilha.
@@ -288,13 +289,14 @@ export default function EmissaoLote() {
           </div>
 
           <div className="flex flex-wrap gap-2 border-b border-gray-200">
-            {[['vendas', 'Vendas e emissão', ListChecks], ['email', 'Planilha por e-mail', Mail], ['config', 'Configuração fiscal', Settings2]].map(([id, rot, Icone]) => (
+            {[['vendas', 'Vendas e emissão', ListChecks], ['email', 'Planilha por e-mail', Mail], ['empresas', 'Vendas para empresas', Building2], ['config', 'Configuração fiscal', Settings2]].map(([id, rot, Icone]) => (
               <button key={id} onClick={() => setAba(id)} className={`px-3 py-2 text-sm flex items-center gap-1.5 border-b-2 -mb-px ${aba === id ? 'border-brand-600 text-brand-700 font-medium' : 'border-transparent text-gray-500'}`}>
                 <Icone className="w-4 h-4" /> {rot}
               </button>
             ))}
           </div>
 
+          {aba === 'empresas' && <VendasEmpresas key={clienteId} clienteId={clienteId} aoMudar={carregarVendas} />}
           {aba === 'email' && <PlanilhaEmail key={clienteId} clienteId={clienteId} aoMudar={carregarVendas} />}
 
           {aba === 'config' && (
@@ -474,7 +476,7 @@ export default function EmissaoLote() {
                         return (
                           <tr key={v.id} className="border-t border-gray-100 align-top">
                             <td className="p-2"><input type="checkbox" checked={selecionadas.has(v.id)} onChange={(e) => setSelecionadas((s) => { const n = new Set(s); e.target.checked ? n.add(v.id) : n.delete(v.id); return n })} /></td>
-                            <td className="p-2 whitespace-nowrap">{v.data_venda ? new Date(v.data_venda).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '-'}</td>
+                            <td className="p-2 whitespace-nowrap">{v.data_venda ? String(v.data_venda).slice(0, 10).split('-').reverse().join('/') : '-'}</td>
                             <td className="p-2 min-w-[10rem]">{v.comprador_nome || '-'}{v.comprador_cpf ? <div className="text-xs text-gray-500">CPF {v.comprador_cpf}</div> : null}</td>
                             <td className="p-2">{v.produto || '-'}</td>
                             <td className="p-2 text-right whitespace-nowrap">{moeda(v.valor)}</td>
