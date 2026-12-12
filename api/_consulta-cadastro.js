@@ -51,18 +51,44 @@ export async function consultarCadastro({ certCnpj, uf, cnpj }) {
   return { suportado: true, http: resp.status, cStat: tagXml(infCons, 'cStat'), xMotivo: tagXml(infCons, 'xMotivo'), cadastros, bruto: resp.status !== 200 ? texto.slice(0, 300) : undefined };
 }
 
-// Dados públicos do CNPJ (situação cadastral e endereço) — BrasilAPI
-export async function dadosCnpj(cnpj) {
+// Dados públicos do CNPJ (situação cadastral, UF e endereço). BrasilAPI com novas tentativas;
+// se falhar (limite de consultas), CNPJ.ws público como segunda fonte.
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+async function brasilApi(cnpj) {
+  for (let t = 0; t < 3; t++) {
+    try {
+      const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, { signal: AbortSignal.timeout(8000) });
+      if (r.ok) {
+        const d = await r.json();
+        return {
+          razao: d.razao_social, situacao: String(d.descricao_situacao_cadastral || '').toUpperCase(), uf: d.uf,
+          ender: { xLgr: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), nro: d.numero || 'SN', xCpl: d.complemento || '',
+            xBairro: d.bairro || '', cMun: String(d.codigo_municipio_ibge || ''), xMun: d.municipio || '', UF: d.uf, CEP: so(d.cep) },
+        };
+      }
+      if (r.status === 404) return null;
+    } catch { /* tenta de novo */ }
+    await espera(1500 * (t + 1));
+  }
+  return null;
+}
+async function cnpjWs(cnpj) {
   try {
-    const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${so(cnpj)}`, { signal: AbortSignal.timeout(8000) });
+    const r = await fetch(`https://publica.cnpj.ws/cnpj/${cnpj}`, { signal: AbortSignal.timeout(8000) });
     if (!r.ok) return null;
     const d = await r.json();
+    const e = d.estabelecimento || {};
+    const uf = e.estado?.sigla;
     return {
-      razao: d.razao_social, situacao: String(d.descricao_situacao_cadastral || '').toUpperCase(), uf: d.uf,
-      ender: { xLgr: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), nro: d.numero || 'SN', xCpl: d.complemento || '',
-        xBairro: d.bairro || '', cMun: String(d.codigo_municipio_ibge || ''), xMun: d.municipio || '', UF: d.uf, CEP: so(d.cep) },
+      razao: d.razao_social, situacao: String(e.situacao_cadastral || '').toUpperCase(), uf,
+      ender: { xLgr: [e.tipo_logradouro, e.logradouro].filter(Boolean).join(' '), nro: e.numero || 'SN', xCpl: e.complemento || '',
+        xBairro: e.bairro || '', cMun: String(e.cidade?.ibge_id || ''), xMun: e.cidade?.nome || '', UF: uf, CEP: so(e.cep) },
     };
   } catch { return null; }
+}
+export async function dadosCnpj(cnpj) {
+  const c = so(cnpj);
+  return (await brasilApi(c)) || (await cnpjWs(c));
 }
 
 // ---------- casamento "empresa da lista" × "venda importada" (nome + valor) ----------

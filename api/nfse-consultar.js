@@ -325,7 +325,7 @@ export default async function handler(req, res) {
         }
         const usadas = new Set((b.usadas || []).map(String));
         const out = [];
-        for (const it of (b.itens || []).slice(0, 6)) {
+        for (const it of (b.itens || []).slice(0, 4)) {
           const cnpj = String(it.cnpj || '').replace(/\D/g, '');
           const r = { empresa: String(it.empresa || '').slice(0, 150), cnpj, valor: Number(it.valor), obs: String(it.obs || '').slice(0, 300) };
           const m = cc.casarVenda(r.empresa, r.valor, vendas, usadas);
@@ -338,7 +338,9 @@ export default async function handler(req, res) {
           r.ender = pub?.ender || null;
           if (pub && pub.situacao && pub.situacao !== 'ATIVA') { r.sugestao = 'nfce'; r.motivo = `CNPJ ${pub.situacao.toLowerCase()}`; out.push(r); continue; }
           try {
-            const c = await cc.consultarCadastro({ certCnpj, uf: r.uf, cnpj });
+            let c;
+            try { c = await cc.consultarCadastro({ certCnpj, uf: r.uf, cnpj }); }
+            catch (e1) { await new Promise((ok) => setTimeout(ok, 1500)); c = await cc.consultarCadastro({ certCnpj, uf: r.uf, cnpj }); }
             if (!c.suportado) { r.sugestao = 'manual'; r.motivo = `${r.uf || 'UF ?'} não oferece consulta de cadastro — conferir IE no SINTEGRA`; }
             else {
               r.cstat = c.cStat; r.xmotivo = c.xMotivo;
@@ -346,6 +348,7 @@ export default async function handler(req, res) {
               if (ativa) {
                 r.ie = ativa.ie; r.sugestao = 'nfe'; r.motivo = `IE ${ativa.ie} ativa (${r.uf})`;
                 if (ativa.ender?.xLgr && ativa.ender?.cMun) r.ender = ativa.ender;
+                if (!r.ender?.cMun) { r.sugestao = 'manual'; r.motivo += ' — endereço não encontrado (consulte de novo ou informe)'; }
                 if (ativa.xNome) r.razao = ativa.xNome;
               } else if (c.cadastros.length) { r.sugestao = 'nfce'; r.motivo = `IE ${c.cadastros[0].ie || ''} não habilitada (${r.uf})`; }
               else if (['259', '264'].includes(String(c.cStat)) || /n[aã]o cadastrad|n[aã]o encontrad|nenhum/i.test(c.xMotivo || '')) { r.sugestao = 'nfce'; r.motivo = `Sem IE em ${r.uf} (${c.cStat} ${c.xMotivo})`; }
