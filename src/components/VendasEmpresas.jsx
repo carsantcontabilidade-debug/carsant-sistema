@@ -35,10 +35,15 @@ export default function VendasEmpresas({ clienteId, aoMudar }) {
       const lista = linhas.slice(1).filter((l) => l[iE]).map((l) => ({ empresa: l[iE], cnpj: l[iC], valor: Number(String(l[iV]).replace(/\./g, '').replace(',', '.')), obs: iO >= 0 ? l[iO] : '' }))
       const res = []
       const usadas = []
-      for (let i = 0; i < lista.length; i += 4) {
-        setProgresso(`Consultando ${Math.min(i + 4, lista.length)} de ${lista.length}…`)
-        const r = await chamarApi({ tipo: 'emissao-cnpj-analisar', cliente_id: clienteId, itens: lista.slice(i, i + 4), usadas })
-        for (const it of r.itens) { if (it.venda) usadas.push(it.venda.id); res.push(it) }
+      for (let i = 0; i < lista.length; i++) {
+        setProgresso(`Consultando ${i + 1} de ${lista.length}…`)
+        let r = null
+        for (let tentativa = 0; tentativa < 2 && !r; tentativa++) {
+          try { r = await chamarApi({ tipo: 'emissao-cnpj-analisar', cliente_id: clienteId, itens: [lista[i]], usadas }) } catch { /* tenta de novo */ }
+        }
+        const it = r?.itens?.[0] || { ...lista[i], cnpj: String(lista[i].cnpj || '').replace(/\D/g, ''), sugestao: 'manual', motivo: 'Consulta não respondeu — envie a planilha de novo mais tarde' }
+        if (it.venda) usadas.push(it.venda.id)
+        res.push(it)
         setItens([...res])
       }
       const d = {}

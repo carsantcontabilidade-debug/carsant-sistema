@@ -55,9 +55,9 @@ export async function consultarCadastro({ certCnpj, uf, cnpj }) {
 // se falhar (limite de consultas), CNPJ.ws público como segunda fonte.
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 async function brasilApi(cnpj) {
-  for (let t = 0; t < 3; t++) {
+  for (let t = 0; t < 2; t++) {
     try {
-      const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, { signal: AbortSignal.timeout(8000) });
+      const r = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, { signal: AbortSignal.timeout(6000) });
       if (r.ok) {
         const d = await r.json();
         return {
@@ -68,7 +68,7 @@ async function brasilApi(cnpj) {
       }
       if (r.status === 404) return null;
     } catch { /* tenta de novo */ }
-    await espera(1500 * (t + 1));
+    await espera(1500);
   }
   return null;
 }

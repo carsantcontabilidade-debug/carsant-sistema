@@ -325,7 +325,7 @@ export default async function handler(req, res) {
         }
         const usadas = new Set((b.usadas || []).map(String));
         const out = [];
-        for (const it of (b.itens || []).slice(0, 4)) {
+        for (const it of (b.itens || []).slice(0, 1)) {
           const cnpj = String(it.cnpj || '').replace(/\D/g, '');
           const r = { empresa: String(it.empresa || '').slice(0, 150), cnpj, valor: Number(it.valor), obs: String(it.obs || '').slice(0, 300) };
           const m = cc.casarVenda(r.empresa, r.valor, vendas, usadas);
