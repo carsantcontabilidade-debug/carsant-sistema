@@ -123,3 +123,53 @@ export function casarVenda(empresa, valor, vendas, usadas) {
   }
   return melhor;
 }
+
+// ---------- análise de um CNPJ pela regra combinada (11/12/2026) ----------
+// IE ativa (com endereço) → 'nfe'; sem IE na UF ou CNPJ não ativo → 'nfce' (sem identificar);
+// demais casos (UF sem consulta, sem resposta, sem endereço, CNPJ indefinido) → 'manual'.
+export async function analisarCnpj({ certCnpj, empresa, cnpj: cnpjBruto, obs }) {
+  const cnpj = so(cnpjBruto);
+  const r = { cnpj, razao: empresa, uf: null, ie: null, ender: null, situacao: null };
+  if (cnpj.length !== 14) return { ...r, sugestao: 'manual', motivo: 'CNPJ não definido' };
+  const pub = await dadosCnpj(cnpj);
+  r.situacao = pub?.situacao || null;
+  r.uf = (String(obs || '').match(/\/\s*([A-Z]{2})\b/) || [])[1] || pub?.uf || null;
+  if (pub?.razao) r.razao = pub.razao;
+  r.ender = pub?.ender || null;
+  if (pub && pub.situacao && pub.situacao !== 'ATIVA') return { ...r, sugestao: 'nfce', motivo: `CNPJ ${pub.situacao.toLowerCase()}` };
+  let c;
+  try {
+    try { c = await consultarCadastro({ certCnpj, uf: r.uf, cnpj }); }
+    catch { await espera(1500); c = await consultarCadastro({ certCnpj, uf: r.uf, cnpj }); }
+  } catch (e) { return { ...r, sugestao: 'manual', motivo: `Falha na consulta (${r.uf}): ${e.message}`.slice(0, 200) }; }
+  if (!c.suportado) return { ...r, sugestao: 'manual', motivo: `${r.uf || 'UF ?'} não oferece consulta de cadastro — conferir IE no SINTEGRA` };
+  const ativa = c.cadastros.find((x) => x.ativa && x.ie);
+  if (ativa) {
+    r.ie = ativa.ie;
+    if (ativa.ender?.xLgr && ativa.ender?.cMun) r.ender = ativa.ender;
+    if (ativa.xNome) r.razao = ativa.xNome;
+    if (!r.ender?.cMun) return { ...r, sugestao: 'manual', motivo: `IE ${ativa.ie} ativa (${r.uf}) — endereço não encontrado (consulte de novo ou informe)` };
+    return { ...r, sugestao: 'nfe', motivo: `IE ${ativa.ie} ativa (${r.uf})` };
+  }
+  if (c.cadastros.length) return { ...r, sugestao: 'nfce', motivo: `IE ${c.cadastros[0].ie || ''} não habilitada (${r.uf})` };
+  if (['259', '264'].includes(String(c.cStat)) || /n[aã]o cadastrad|n[aã]o encontrad|nenhum/i.test(c.xMotivo || '')) return { ...r, sugestao: 'nfce', motivo: `Sem IE em ${r.uf} (${c.cStat})` };
+  return { ...r, sugestao: 'manual', motivo: `Resposta da SEFAZ-${r.uf}: ${c.cStat || c.http} ${c.xMotivo || c.bruto || ''}`.slice(0, 200) };
+}
+
+// Aplica a decisão na venda (mesma regra da tela "Vendas para empresas")
+export async function aplicarDecisao(admin, vendaId, d) {
+  if (d.acao === 'nfe') {
+    const e = d.ender || {};
+    if (so(d.cnpj).length !== 14 || !e.xLgr || so(e.cMun).length !== 7 || !so(d.ie)) return false;
+    await admin.from('vendas_importadas').update({
+      status: 'pendente', motivo: null, comprador_cpf: so(d.cnpj), comprador_nome: String(d.razao || '').trim().slice(0, 60),
+      comprador_endereco: { ...e, IE: so(d.ie) },
+    }).eq('id', vendaId);
+    return true;
+  }
+  if (d.acao === 'nfce') {
+    await admin.from('vendas_importadas').update({ status: 'pendente', motivo: null, comprador_cpf: null, comprador_endereco: null }).eq('id', vendaId);
+    return true;
+  }
+  return false;
+}

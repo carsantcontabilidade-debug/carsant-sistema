@@ -78,6 +78,43 @@ async function processarPlanilha(admin, { mapa, de, autenticado, assunto, anexo,
   return { ...reg, novas: r.novas, status: 'importada', motivo: `${r.novas} venda(s) nova(s), ${r.ja_existiam} já existia(m)${cfg.email_auto_emitir ? ' — emissão automática' : ' — aguardando emissão manual'}` };
 }
 
+// Lista de vendas para empresas (Empresa, CNPJ, Valor, Observação): separa as vendas correspondentes
+// (status "ignorada", motivo "CNPJ: aguardando checagem de IE") para a rotina consultar a IE e aplicar a regra.
+async function processarListaCnpj(admin, { mapa, de, autenticado, assunto, anexo, buf }) {
+  const cfg = mapa.get(de);
+  const reg = { cliente_id: cfg?.cliente_id || null, remetente: de, assunto: String(assunto || '').slice(0, 200), arquivo: anexo.nome.slice(0, 200) };
+  if (!cfg) return { ...reg, status: 'ignorada', motivo: 'Remetente não autorizado para nenhum cliente' };
+  if (!autenticado) return { ...reg, status: 'ignorada', motivo: 'E-mail sem autenticação válida do remetente (possível falsificação)' };
+  const { casarVenda } = await import('./_consulta-cadastro.js');
+  const linhas = lerCsv(buf);
+  const cab = (linhas[0] || []).map((c) => String(c).toLowerCase());
+  const col = (n) => cab.findIndex((c) => c.includes(n));
+  const iE = col('empresa') >= 0 ? col('empresa') : col('raz'), iC = col('cnpj'), iV = col('valor'), iO = col('observ');
+  if (iE < 0 || iC < 0 || iV < 0) return { ...reg, status: 'erro', motivo: 'Lista de CNPJ sem as colunas Empresa, CNPJ e Valor' };
+  const itens = linhas.slice(1).filter((l) => l[iE]).map((l) => ({ empresa: l[iE], cnpj: l[iC], valor: Number(String(l[iV]).replace(/\./g, '').replace(',', '.')), obs: iO >= 0 ? l[iO] : '' }));
+  const desde = new Date(Date.now() - 20 * 86400000).toISOString().slice(0, 10);
+  const vendas = [];
+  for (let i = 0; i < 20000; i += 1000) {
+    const { data } = await admin.from('vendas_importadas').select('id, venda_id, comprador_nome, valor, status').eq('cliente_id', cfg.cliente_id)
+      .eq('status', 'pendente').or('origem.is.null,origem.neq.avulsa').gte('data_venda', desde).range(i, i + 999);
+    vendas.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  const usadas = new Set();
+  let separadas = 0, valor = 0;
+  const nao = [];
+  for (const it of itens) {
+    const m = casarVenda(it.empresa, it.valor, vendas, usadas);
+    if (!m) { nao.push(it.empresa); continue; }
+    usadas.add(m.venda.id);
+    await admin.from('vendas_importadas').update({ status: 'ignorada', motivo: 'CNPJ: aguardando checagem de IE', dados: { cnpj_lista: it } })
+      .eq('id', m.venda.id).eq('status', 'pendente');
+    separadas++; valor += it.valor;
+  }
+  return { ...reg, vendas: itens.length, novas: separadas, valor: Math.round(valor * 100) / 100, status: 'importada',
+    motivo: `Lista de CNPJ: ${separadas} venda(s) separada(s) para checagem de IE${nao.length ? `; ${nao.length} não encontrada(s): ${nao.slice(0, 8).join(', ')}` : ''}`.slice(0, 1000) };
+}
+
 export async function lerCaixaXml(admin, { limiteMs = 25000, maxMensagens = 40 } = {}) {
   const user = process.env.XML_EMAIL_USER;
   const pass = process.env.XML_EMAIL_APP_PASSWORD;
@@ -102,20 +139,11 @@ export async function lerCaixaXml(admin, { limiteMs = 25000, maxMensagens = 40 }
       try {
         const msg = await client.fetchOne(String(uid), { bodyStructure: true, envelope: true, headers: ['authentication-results'] }, { uid: true });
         const de = String(msg?.envelope?.from?.[0]?.address || '').trim().toLowerCase();
+        const csvs = [];
         for (const a of anexosDe(msg?.bodyStructure)) {
           if (a.tamanho > MAX_ANEXO * 1.4) { resumo.ignorados++; continue; }
           const buf = await lerParte(client, uid, a.part);
-          if (a.nome.endsWith('.csv')) {
-            if (!mapaPlanilhas) {
-              const { data } = await admin.from('emissao_config').select('cliente_id, email_remetentes, email_auto_emitir, email_limite_valor').not('email_remetentes', 'is', null);
-              mapaPlanilhas = new Map();
-              for (const c of data || []) for (const e of c.email_remetentes || []) mapaPlanilhas.set(String(e).trim().toLowerCase(), c);
-            }
-            const reg = await processarPlanilha(admin, { mapa: mapaPlanilhas, de, autenticado: remetenteAutenticado(msg?.headers?.toString(), de), assunto: msg?.envelope?.subject, anexo: a, buf });
-            await admin.from('emissao_planilhas_email').insert(reg);
-            resumo.planilhas = (resumo.planilhas || 0) + 1;
-            continue;
-          }
+          if (a.nome.endsWith('.csv')) { csvs.push({ a, buf }); continue; }
           const textos = [];
           if (a.nome.endsWith('.zip') || /zip/.test(a.tipo)) {
             const z = await JSZip.loadAsync(buf);
@@ -130,6 +158,24 @@ export async function lerCaixaXml(admin, { limiteMs = 25000, maxMensagens = 40 }
             if (it.tipo === 'documento') docs.push(it.registro);
             else if (it.tipo === 'evento') eventos.push(it.registro);
             else resumo.ignorados++;
+          }
+        }
+        // Planilhas: primeiro as de vendas, depois as listas de CNPJ (que separam vendas já importadas)
+        if (csvs.length) {
+          if (!mapaPlanilhas) {
+            const { data } = await admin.from('emissao_config').select('cliente_id, email_remetentes, email_auto_emitir, email_limite_valor').not('email_remetentes', 'is', null);
+            mapaPlanilhas = new Map();
+            for (const c of data || []) for (const e of c.email_remetentes || []) mapaPlanilhas.set(String(e).trim().toLowerCase(), c);
+          }
+          const ehLista = (x) => /cnpj/i.test(String(x.buf.slice(0, 400)).split(/\r?\n/)[0]) && !/(^|[;,"])id([;,"]|$)/i.test(String(x.buf.slice(0, 400)).split(/\r?\n/)[0]);
+          csvs.sort((x, y) => Number(ehLista(x)) - Number(ehLista(y)));
+          const autenticado = remetenteAutenticado(msg?.headers?.toString(), de);
+          for (const { a, buf } of csvs) {
+            const reg = ehLista({ buf })
+              ? await processarListaCnpj(admin, { mapa: mapaPlanilhas, de, autenticado, assunto: msg?.envelope?.subject, anexo: a, buf })
+              : await processarPlanilha(admin, { mapa: mapaPlanilhas, de, autenticado, assunto: msg?.envelope?.subject, anexo: a, buf });
+            await admin.from('emissao_planilhas_email').insert(reg);
+            resumo.planilhas = (resumo.planilhas || 0) + 1;
           }
         }
         if (docs.length || eventos.length) await gravarLoteEscritorio(admin, docs, eventos, resumo);

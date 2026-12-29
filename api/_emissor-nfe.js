@@ -452,7 +452,8 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
   const mapa = new Map((produtos || []).map((p) => [p.nome_origem, p]));
   const padrao = { codigo: cfg.prod_codigo || '1', descricao: cfg.prod_descricao, ncm: cfg.ncm_padrao, cfop: cfg.cfop_padrao, unidade: cfg.unidade };
 
-  let q = admin.from('vendas_importadas').select('*').eq('cliente_id', clienteId).in('status', status).order('data_venda', { ascending: true }).limit(max);
+  let q = admin.from('vendas_importadas').select('*').eq('cliente_id', clienteId).in('status', status)
+    .order('tentativas', { ascending: true, nullsFirst: true }).order('data_venda', { ascending: true }).limit(max);
   if (ids?.length) q = q.in('id', ids.slice(0, 200));
   else q = q.or('origem.is.null,origem.neq.avulsa'); // NF-e avulsa só é emitida quando pedida pelo id
   const { data: vendas, error: eV } = await q;
@@ -462,13 +463,14 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
   for (const v of vendas || []) {
     if (Date.now() - inicio > limiteMs) break;
     res.processadas++;
+    let enviando = false;
     const av = v.dados?.avulsa ? v.dados : null;
     const modelo = av ? '55' : v.modelo && v.status !== 'pendente' ? v.modelo : (so(v.comprador_cpf) && v.comprador_endereco?.xLgr && cfg.modelo_com_cpf === '55' ? '55' : cfg.modelo);
     const ambiente = av ? (av.ambiente === 'producao' ? 'producao' : 'homologacao') : cfg.ambiente;
     const serie = av ? Number(av.serie) || cfg.serie_nfe || 2 : modelo === '65' ? cfg.serie_nfce : cfg.serie_nfe;
     try {
-      // 1) Se já foi enviada antes (status emitindo), verifica na SEFAZ se foi autorizada
-      if (v.status === 'emitindo' && v.chave_acesso && v.xml_assinado) {
+      // 1) Se já foi enviada antes (emitindo, ou rejeitada com XML guardado), verifica na SEFAZ se foi autorizada
+      if (['emitindo', 'rejeitada'].includes(v.status) && v.chave_acesso && v.xml_assinado && v.modelo) {
         const c = await consultarProtocolo({ chave: v.chave_acesso, modelo: v.modelo, ambiente: v.ambiente, cert, key });
         if (['100', '150'].includes(c.cStat) && c.protNFe) {
           await concluir(admin, { v, cfg, xmlAssinado: v.xml_assinado, protNFe: c.protNFe, nProt: tagXml(c.protNFe, 'nProt') });
@@ -491,6 +493,7 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
         status: 'emitindo', modelo, serie, numero, ambiente, chave_acesso: m.chave, xml_assinado: assinado,
         tentativas: (v.tentativas || 0) + 1, motivo: null,
       }).eq('id', v.id);
+      enviando = true; // a partir daqui, falha de rede pode ter deixado a nota autorizada: fica "emitindo" para consultar
       let r = await autorizar({ xmlAssinado: assinado, modelo, ambiente, cert, key });
       let m2 = m, assinado2 = assinado;
       if (r.cStat === '487' && modelo === '55' && autXmlDoc(cfg) !== AUTXML_SEFAZ_BA) {
@@ -506,9 +509,20 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
         await concluir(admin, { v: { ...v, modelo, serie, numero, ambiente, chave_acesso: m2.chave }, cfg, xmlAssinado: assinado2, protNFe: r.protNFe, nProt: r.nProt });
         res.emitidas++; res.detalhes.push({ id: v.id, ok: true, numero, chave: m2.chave });
       } else if (r.cStat === '204' || r.cStat === '539') {
-        // duplicidade: consulta a chave registrada na SEFAZ na próxima rodada
-        await admin.from('vendas_importadas').update({ motivo: `${r.cStat} - ${r.xMotivo}` }).eq('id', v.id);
-        res.erros++; res.detalhes.push({ id: v.id, ok: false, motivo: `${r.cStat} - ${r.xMotivo}` });
+        // duplicidade: o mesmo número já foi autorizado numa tentativa anterior (resposta perdida).
+        // Busca a nota autorizada pela chave que a SEFAZ informa e conclui a venda.
+        const chaveAut = (String(r.xMotivo || '').match(/(\d{44})/) || [])[1];
+        const c = chaveAut ? await consultarProtocolo({ chave: chaveAut, modelo, ambiente, cert, key }) : null;
+        if (c && ['100', '150'].includes(c.cStat) && c.protNFe) {
+          await admin.from('vendas_importadas').update({
+            status: 'emitida', chave_acesso: chaveAut, protocolo: tagXml(c.protNFe, 'nProt'), emitido_em: new Date().toISOString(),
+            xml_assinado: null, motivo: 'Autorizada numa tentativa anterior (resposta da SEFAZ se perdeu); XML original não recuperado',
+          }).eq('id', v.id);
+          res.emitidas++; res.detalhes.push({ id: v.id, ok: true, recuperada: true, numero, chave: chaveAut });
+        } else {
+          await admin.from('vendas_importadas').update({ motivo: `${r.cStat} - ${r.xMotivo}` }).eq('id', v.id);
+          res.erros++; res.detalhes.push({ id: v.id, ok: false, motivo: `${r.cStat} - ${r.xMotivo}` });
+        }
       } else {
         const motivo = r.cStat ? `${r.cStat} - ${r.xMotivo}` : `Lote ${r.cStatLote || r.http} - ${r.xMotivoLote || r.bruto || 'sem resposta'}`;
         await admin.from('vendas_importadas').update({ status: 'rejeitada', motivo: motivo.slice(0, 500) }).eq('id', v.id);
@@ -516,7 +530,9 @@ export async function emitirLote(admin, { clienteId, ids = null, max = 25, limit
         if (r.cStat && /^(2|4|5|6|7)\d\d$/.test(r.cStat) && res.rejeitadas >= 3 && res.emitidas === 0) break; // erro de configuração: não insiste
       }
     } catch (e) {
-      await admin.from('vendas_importadas').update({ status: v.status === 'emitindo' ? 'emitindo' : 'rejeitada', motivo: String(e.message).slice(0, 500) }).eq('id', v.id);
+      // falha depois de gravar o XML (tempo esgotado, conexão): fica "emitindo" — a próxima rodada consulta a chave antes de reenviar
+      const st = enviando || v.status === 'emitindo' ? 'emitindo' : 'rejeitada';
+      await admin.from('vendas_importadas').update({ status: st, motivo: String(e.message).slice(0, 500) }).eq('id', v.id);
       res.erros++; res.detalhes.push({ id: v.id, ok: false, motivo: e.message });
       if (/não configurad|Certificado|CSC|NCM|exige/.test(e.message)) break; // configuração: para o lote
     }
@@ -607,7 +623,9 @@ export async function rotinaEmissao(admin, { lerCaixa }) {
       const r = await emitirLote(admin, { clienteId: c.cliente_id, max: 60, limiteMs: resta - 6000, status: ['pendente', 'emitindo'] });
       res.clientes.push({ cliente_id: c.cliente_id, emitidas: r.emitidas, rejeitadas: r.rejeitadas, erros: r.erros, restantes: r.restantes });
       // trava de segurança: muitas falhas e nenhuma nota → pausa a emissão automática e registra o motivo
-      if (r.emitidas === 0 && (r.rejeitadas + r.erros) >= 3) {
+      // (falha de conexão/tempo esgotado não pausa: a venda fica "emitindo" e é consultada/reenviada sozinha)
+      const erroConfig = (r.detalhes || []).some((d) => !d.ok && /não configurad|Certificado|CSC|NCM|exige/.test(String(d.motivo)));
+      if (r.emitidas === 0 && (r.rejeitadas >= 3 || erroConfig)) {
         const motivo = (r.detalhes || []).find((d) => !d.ok)?.motivo || 'falhas seguidas na emissão';
         await admin.from('emissao_config').update({ email_auto_pausado: true, email_pausa_motivo: `${new Date().toISOString().slice(0, 16)} — ${String(motivo).slice(0, 300)}` }).eq('cliente_id', c.cliente_id);
       }
@@ -616,6 +634,30 @@ export async function rotinaEmissao(admin, { lerCaixa }) {
       await admin.from('emissao_config').update({ email_auto_pausado: true, email_pausa_motivo: `${new Date().toISOString().slice(0, 16)} — ${String(e.message).slice(0, 300)}` }).eq('cliente_id', c.cliente_id);
     } finally {
       await soltarTrava(admin, c.cliente_id);
+    }
+  }
+  // vendas para empresas separadas pela lista de CNPJ: consulta a IE e aplica a regra (algumas por minuto)
+  res.cnpj = { analisadas: 0, nfe: 0, nfce: 0, decidir: 0 };
+  const { data: aguardando } = await admin.from('vendas_importadas').select('id, cliente_id, dados')
+    .eq('status', 'ignorada').eq('motivo', 'CNPJ: aguardando checagem de IE').order('data_venda', { ascending: true }).limit(4);
+  if (aguardando?.length) {
+    const cc = await import('./_consulta-cadastro.js');
+    const certs = new Map();
+    for (const v of aguardando) {
+      if (48000 - (Date.now() - inicio) < 22000) break;
+      if (!certs.has(v.cliente_id)) {
+        const { data: c } = await admin.from('emissao_config').select('emitente').eq('cliente_id', v.cliente_id).maybeSingle();
+        certs.set(v.cliente_id, String(c?.emitente?.cnpj || '').replace(/\D/g, ''));
+      }
+      const it = v.dados?.cnpj_lista || {};
+      let a;
+      try { a = await cc.analisarCnpj({ certCnpj: certs.get(v.cliente_id), empresa: it.empresa, cnpj: it.cnpj, obs: it.obs }); }
+      catch (e) { a = { sugestao: 'manual', motivo: `Falha na análise: ${e.message}` }; }
+      res.cnpj.analisadas++;
+      const dados = { ...(v.dados || {}), cnpj_analise: { ...a, em: new Date().toISOString() } };
+      const ok = ['nfe', 'nfce'].includes(a.sugestao) && (await cc.aplicarDecisao(admin, v.id, { acao: a.sugestao, cnpj: a.cnpj, ie: a.ie, razao: a.razao, ender: a.ender }));
+      if (ok) { res.cnpj[a.sugestao]++; await admin.from('vendas_importadas').update({ dados }).eq('id', v.id); }
+      else { res.cnpj.decidir++; await admin.from('vendas_importadas').update({ dados, motivo: `CNPJ: decidir — ${String(a.motivo || '').slice(0, 250)}` }).eq('id', v.id); }
     }
   }
   return { ok: true, ...res };
