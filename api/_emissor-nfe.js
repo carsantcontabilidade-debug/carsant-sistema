@@ -638,6 +638,9 @@ export async function rotinaEmissao(admin, { lerCaixa }) {
   }
   // vendas para empresas separadas pela lista de CNPJ: consulta a IE e aplica a regra (algumas por minuto)
   res.cnpj = { analisadas: 0, nfe: 0, nfce: 0, decidir: 0 };
+  // NF-e de empresa rejeitada por endereço incompleto (ex.: cidade vazia): volta para nova checagem do CNPJ
+  await admin.from('vendas_importadas').update({ status: 'ignorada', motivo: 'CNPJ: aguardando checagem de IE' })
+    .eq('status', 'rejeitada').eq('modelo', '55').ilike('motivo', '%xMun%').not('dados->cnpj_lista', 'is', null);
   const { data: aguardando } = await admin.from('vendas_importadas').select('id, cliente_id, dados')
     .eq('status', 'ignorada').eq('motivo', 'CNPJ: aguardando checagem de IE').order('data_venda', { ascending: true }).limit(4);
   if (aguardando?.length) {

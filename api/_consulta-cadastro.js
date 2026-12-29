@@ -146,9 +146,14 @@ export async function analisarCnpj({ certCnpj, empresa, cnpj: cnpjBruto, obs }) 
   const ativa = c.cadastros.find((x) => x.ativa && x.ie);
   if (ativa) {
     r.ie = ativa.ie;
-    if (ativa.ender?.xLgr && ativa.ender?.cMun) r.ender = ativa.ender;
+    if (ativa.ender?.xLgr && ativa.ender?.cMun) {
+      // a SEFAZ às vezes devolve campos vazios (ex.: xMun): completa com a base pública do CNPJ
+      const sef = Object.fromEntries(Object.entries(ativa.ender).filter(([, v]) => String(v || '').trim()));
+      r.ender = { ...(pub?.ender || {}), ...sef };
+      if (!String(r.ender.xMun || '').trim() && pub?.ender?.cMun === r.ender.cMun) r.ender.xMun = pub.ender.xMun;
+    }
     if (ativa.xNome) r.razao = ativa.xNome;
-    if (!r.ender?.cMun) return { ...r, sugestao: 'manual', motivo: `IE ${ativa.ie} ativa (${r.uf}) — endereço não encontrado (consulte de novo ou informe)` };
+    if (!r.ender?.cMun || !String(r.ender?.xMun || '').trim()) return { ...r, sugestao: 'manual', motivo: `IE ${ativa.ie} ativa (${r.uf}) — endereço não encontrado (consulte de novo ou informe)` };
     return { ...r, sugestao: 'nfe', motivo: `IE ${ativa.ie} ativa (${r.uf})` };
   }
   if (c.cadastros.length) return { ...r, sugestao: 'nfce', motivo: `IE ${c.cadastros[0].ie || ''} não habilitada (${r.uf})` };
@@ -160,7 +165,7 @@ export async function analisarCnpj({ certCnpj, empresa, cnpj: cnpjBruto, obs }) 
 export async function aplicarDecisao(admin, vendaId, d) {
   if (d.acao === 'nfe') {
     const e = d.ender || {};
-    if (so(d.cnpj).length !== 14 || !e.xLgr || so(e.cMun).length !== 7 || !so(d.ie)) return false;
+    if (so(d.cnpj).length !== 14 || !e.xLgr || so(e.cMun).length !== 7 || !String(e.xMun || '').trim() || !so(d.ie)) return false;
     await admin.from('vendas_importadas').update({
       status: 'pendente', motivo: null, comprador_cpf: so(d.cnpj), comprador_nome: String(d.razao || '').trim().slice(0, 60),
       comprador_endereco: { ...e, IE: so(d.ie) },
