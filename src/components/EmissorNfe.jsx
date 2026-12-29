@@ -10,7 +10,7 @@ const so = (v) => String(v ?? '').replace(/\D/g, '')
 const num = (v) => { const s = String(v ?? '').trim(); return s.includes(',') ? Number(s.replace(/\./g, '').replace(',', '.')) : Number(s) }
 const moeda = (v) => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 const TEXTO_SN = 'DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL. NAO GERA DIREITO A CREDITO FISCAL DE ICMS, ISS E IPI.'
-const ITEM = { codigo: '', descricao: '', ncm: '', cfop: '5102', unidade: 'UN', qtd: '1', v_unit: '', csosn: '' }
+const ITEM = { codigo: '', descricao: '', ncm: '', cest: '', cfop: '5102', unidade: 'UN', qtd: '1', v_unit: '', csosn: '' }
 const DEST = { doc: '', nome: '', ie: '', ind_ie_dest: '1', email: '', fone: '', end: { xLgr: '', nro: '', xCpl: '', xBairro: '', cMun: '', xMun: '', UF: 'BA', CEP: '' } }
 const STATUS = { emitida: ['Autorizada', 'bg-green-100 text-green-700'], rejeitada: ['Rejeitada', 'bg-red-100 text-red-700'], emitindo: ['Enviando', 'bg-amber-100 text-amber-700'], pendente: ['Pendente', 'bg-gray-100 text-gray-600'], cancelada: ['Cancelada', 'bg-gray-200 text-gray-600'], ignorada: ['Descartada', 'bg-gray-100 text-gray-500'] }
 
@@ -112,6 +112,7 @@ export default function EmissorNfe({ clienteId }) {
       if (!it.descricao.trim()) return `Item ${i + 1}: descrição.`
       if (so(it.ncm).length !== 8) return `Item ${i + 1}: NCM com 8 dígitos.`
       if (so(it.cfop).length !== 4) return `Item ${i + 1}: CFOP.`
+      if ((String(it.csosn) === '500' || ['5405', '6404'].includes(so(it.cfop))) && so(it.cest).length !== 7) return `Item ${i + 1}: mercadoria com substituição tributária exige o CEST (7 dígitos).`
       if (!(num(it.qtd) > 0)) return `Item ${i + 1}: quantidade.`
       if (!(num(it.v_unit) > 0)) return `Item ${i + 1}: valor unitário.`
     }
@@ -122,7 +123,7 @@ export default function EmissorNfe({ clienteId }) {
   async function emitir() {
     setEnviando(true); setMsg(null)
     try {
-      const dados = { ...nota, serie: Number(nota.serie) || 2, itens: nota.itens.map((it) => ({ ...it, qtd: num(it.qtd), v_unit: num(it.v_unit), ncm: so(it.ncm), cfop: so(it.cfop) })), dest: { ...nota.dest, doc: so(nota.dest.doc), ie: so(nota.dest.ie), end: { ...nota.dest.end, CEP: so(nota.dest.end.CEP), cMun: so(nota.dest.end.cMun) } } }
+      const dados = { ...nota, serie: Number(nota.serie) || 2, itens: nota.itens.map((it) => ({ ...it, qtd: num(it.qtd), v_unit: num(it.v_unit), ncm: so(it.ncm), cest: so(it.cest || ''), cfop: so(it.cfop) })), dest: { ...nota.dest, doc: so(nota.dest.doc), ie: so(nota.dest.ie), end: { ...nota.dest.end, CEP: so(nota.dest.end.CEP), cMun: so(nota.dest.end.cMun) } } }
       const r = await chamarEmissor({ tipo: 'emissao-avulsa-emitir', cliente_id: clienteId, id: editId, dados })
       const v = r.nota || {}
       if (v.status === 'emitida') {
@@ -237,14 +238,15 @@ export default function EmissorNfe({ clienteId }) {
 
         <div className="font-medium text-gray-700 text-sm pt-2">Produtos</div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[900px]">
-            <thead><tr className="text-left text-xs text-gray-500"><th className="p-1">Código</th><th className="p-1">Descrição</th><th className="p-1">NCM</th><th className="p-1">CFOP</th><th className="p-1">CSOSN/CST</th><th className="p-1">Un.</th><th className="p-1">Qtd.</th><th className="p-1">Vlr. unit.</th><th className="p-1 text-right">Total</th><th /></tr></thead>
+          <table className="w-full text-sm min-w-[1000px]">
+            <thead><tr className="text-left text-xs text-gray-500"><th className="p-1">Código</th><th className="p-1">Descrição</th><th className="p-1">NCM</th><th className="p-1">CEST</th><th className="p-1">CFOP</th><th className="p-1">CSOSN/CST</th><th className="p-1">Un.</th><th className="p-1">Qtd.</th><th className="p-1">Vlr. unit.</th><th className="p-1 text-right">Total</th><th /></tr></thead>
             <tbody>
               {nota.itens.map((it, i) => (
                 <tr key={i} className="align-top">
                   <td className="p-1 w-28"><input value={it.codigo} onChange={(e) => setI(i, 'codigo', e.target.value)} className={inp} /></td>
                   <td className="p-1"><input value={it.descricao} onChange={(e) => setI(i, 'descricao', e.target.value)} className={inp} /></td>
                   <td className="p-1 w-28"><input value={it.ncm} onChange={(e) => setI(i, 'ncm', e.target.value)} className={inp} inputMode="numeric" /></td>
+                  <td className="p-1 w-24"><input value={it.cest || ''} onChange={(e) => setI(i, 'cest', e.target.value)} placeholder="se ST" className={inp} inputMode="numeric" /></td>
                   <td className="p-1 w-20"><input value={it.cfop} onChange={(e) => setI(i, 'cfop', e.target.value)} className={inp} inputMode="numeric" /></td>
                   <td className="p-1 w-20"><input value={it.csosn} onChange={(e) => setI(i, 'csosn', e.target.value)} placeholder={cfg.csosn} className={inp} inputMode="numeric" disabled={cfg.crt === '3'} /></td>
                   <td className="p-1 w-16"><input value={it.unidade} onChange={(e) => setI(i, 'unidade', e.target.value)} className={inp} /></td>
