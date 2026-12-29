@@ -242,6 +242,9 @@ export function validarAvulsa(d) {
     if (so(it.cfop).length !== 4) erros.push(`Item ${i + 1}: CFOP`);
     if (!(Number(it.qtd) > 0)) erros.push(`Item ${i + 1}: quantidade`);
     if (!(Number(it.v_unit) > 0)) erros.push(`Item ${i + 1}: valor unitário`);
+    const st = String(it.csosn || '') === '500' || ['5405', '6404'].includes(so(it.cfop));
+    if (it.cest && so(it.cest).length !== 7) erros.push(`Item ${i + 1}: CEST com 7 dígitos`);
+    if (st && so(it.cest).length !== 7) erros.push(`Item ${i + 1}: mercadoria com substituição tributária exige o CEST (7 dígitos)`);
   });
   if (d?.x_ped && String(d.x_ped).length > 15) erros.push('Pedido de compra com no máximo 15 caracteres');
   return erros;
@@ -302,7 +305,7 @@ function montarXmlAvulsa({ cfg, venda, numero, serie, ambiente, dhEmi, cNF }) {
     const xPed = d.x_ped ? `<xPed>${esc(d.x_ped)}</xPed>` : '';
     const prodXml =
       `<prod><cProd>${esc(it.codigo || String(i + 1))}</cProd><cEAN>SEM GTIN</cEAN><xProd>${esc(it.descricao)}</xProd>` +
-      `<NCM>${so(it.ncm)}</NCM><CFOP>${cfop}</CFOP><uCom>${un}</uCom><qCom>${dec(qtd, 4)}</qCom>` +
+      `<NCM>${so(it.ncm)}</NCM>${so(it.cest).length === 7 ? `<CEST>${so(it.cest)}</CEST>` : ''}<CFOP>${cfop}</CFOP><uCom>${un}</uCom><qCom>${dec(qtd, 4)}</qCom>` +
       `<vUnCom>${dec(vUnit, 10)}</vUnCom><vProd>${dec(vProd)}</vProd><cEANTrib>SEM GTIN</cEANTrib><uTrib>${un}</uTrib>` +
       `<qTrib>${dec(qtd, 4)}</qTrib><vUnTrib>${dec(vUnit, 10)}</vUnTrib><indTot>1</indTot>${xPed}</prod>`;
     const t = tributos({ cfg: { ...cfg, csosn: it.csosn || cfg.csosn }, valor: vProd });
@@ -339,8 +342,13 @@ function tributos({ cfg, valor }) {
   // ICMS
   if (crt === '1' || crt === '4') {
     const csosn = String(cfg.csosn || '102');
-    if (!['102', '103', '300', '400'].includes(csosn)) throw new Error(`CSOSN ${csosn} ainda não suportado pelo emissor (use 102, 103, 300 ou 400)`);
-    r.icms = `<ICMS><ICMSSN102><orig>0</orig><CSOSN>${csosn}</CSOSN></ICMSSN102></ICMS>`;
+    if (csosn === '500') {
+      // ICMS cobrado anteriormente por substituição tributária (revenda de mercadoria com ST já retida).
+      r.icms = `<ICMS><ICMSSN500><orig>0</orig><CSOSN>500</CSOSN></ICMSSN500></ICMS>`;
+    } else {
+      if (!['102', '103', '300', '400'].includes(csosn)) throw new Error(`CSOSN ${csosn} ainda não suportado pelo emissor (use 102, 103, 300, 400 ou 500)`);
+      r.icms = `<ICMS><ICMSSN102><orig>0</orig><CSOSN>${csosn}</CSOSN></ICMSSN102></ICMS>`;
+    }
   } else {
     const cst = String(cfg.icms_cst || '00');
     if (cst === '00') {
