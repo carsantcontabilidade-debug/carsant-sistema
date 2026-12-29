@@ -241,6 +241,7 @@ export default async function handler(req, res) {
           codigo: String(it.codigo || '').slice(0, 60), descricao: String(it.descricao).trim().slice(0, 120), ncm: String(it.ncm).replace(/\D/g, ''),
           cfop: String(it.cfop).replace(/\D/g, ''), unidade: String(it.unidade || 'UN').trim().slice(0, 6).toUpperCase(),
           qtd: Number(it.qtd), v_unit: Number(it.v_unit), csosn: it.csosn ? String(it.csosn).replace(/\D/g, '') : null,
+          cest: it.cest ? String(it.cest).replace(/\D/g, '').slice(0, 7) : null,
         }));
         const dest = d.dest;
         const dados = {
