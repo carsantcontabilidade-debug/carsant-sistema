@@ -641,8 +641,12 @@ export async function rotinaEmissao(admin, { lerCaixa }) {
   // NF-e de empresa rejeitada por endereço incompleto (ex.: cidade vazia): volta para nova checagem do CNPJ
   await admin.from('vendas_importadas').update({ status: 'ignorada', motivo: 'CNPJ: aguardando checagem de IE' })
     .eq('status', 'rejeitada').eq('modelo', '55').ilike('motivo', '%xMun%').not('dados->cnpj_lista', 'is', null);
-  const { data: aguardando } = await admin.from('vendas_importadas').select('id, cliente_id, dados')
-    .eq('status', 'ignorada').eq('motivo', 'CNPJ: aguardando checagem de IE').order('data_venda', { ascending: true }).limit(4);
+  // análises que pararam por falta de resposta das bases públicas (UF desconhecida): voltam para a fila
+  await admin.from('vendas_importadas').update({ motivo: 'CNPJ: aguardando checagem de IE' })
+    .eq('status', 'ignorada').like('motivo', 'CNPJ: decidir — UF ? %');
+  const { data: aguardando } = await admin.from('vendas_importadas').select('id, cliente_id, dados, tentativas')
+    .eq('status', 'ignorada').eq('motivo', 'CNPJ: aguardando checagem de IE')
+    .order('tentativas', { ascending: true, nullsFirst: true }).order('data_venda', { ascending: true }).limit(4);
   if (aguardando?.length) {
     const cc = await import('./_consulta-cadastro.js');
     const certs = new Map();
@@ -657,6 +661,12 @@ export async function rotinaEmissao(admin, { lerCaixa }) {
       try { a = await cc.analisarCnpj({ certCnpj: certs.get(v.cliente_id), empresa: it.empresa, cnpj: it.cnpj, obs: it.obs }); }
       catch (e) { a = { sugestao: 'manual', motivo: `Falha na análise: ${e.message}` }; }
       res.cnpj.analisadas++;
+      if (a.sugestao === 'repetir' && (v.tentativas || 0) < 6) {
+        // bases públicas fora do ar/limite: continua na fila, vai para o fim e tenta de novo nas próximas rodadas
+        await admin.from('vendas_importadas').update({ tentativas: (v.tentativas || 0) + 1 }).eq('id', v.id);
+        res.cnpj.repetir = (res.cnpj.repetir || 0) + 1;
+        continue;
+      }
       const dados = { ...(v.dados || {}), cnpj_analise: { ...a, em: new Date().toISOString() } };
       const ok = ['nfe', 'nfce'].includes(a.sugestao) && (await cc.aplicarDecisao(admin, v.id, { acao: a.sugestao, cnpj: a.cnpj, ie: a.ie, razao: a.razao, ender: a.ender }));
       if (ok) { res.cnpj[a.sugestao]++; await admin.from('vendas_importadas').update({ dados }).eq('id', v.id); }

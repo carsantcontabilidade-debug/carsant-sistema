@@ -86,9 +86,21 @@ async function cnpjWs(cnpj) {
     };
   } catch { return null; }
 }
+async function minhaReceita(cnpj) {
+  try {
+    const r = await fetch(`https://minhareceita.org/${cnpj}`, { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return null;
+    const d = await r.json();
+    return {
+      razao: d.razao_social, situacao: String(d.descricao_situacao_cadastral || '').toUpperCase(), uf: d.uf,
+      ender: { xLgr: [d.descricao_tipo_de_logradouro, d.logradouro].filter(Boolean).join(' '), nro: d.numero || 'SN', xCpl: d.complemento || '',
+        xBairro: d.bairro || '', cMun: String(d.codigo_municipio_ibge || ''), xMun: d.municipio || '', UF: d.uf, CEP: so(d.cep) },
+    };
+  } catch { return null; }
+}
 export async function dadosCnpj(cnpj) {
   const c = so(cnpj);
-  return (await brasilApi(c)) || (await cnpjWs(c));
+  return (await brasilApi(c)) || (await minhaReceita(c)) || (await cnpjWs(c));
 }
 
 // ---------- casamento "empresa da lista" × "venda importada" (nome + valor) ----------
@@ -136,6 +148,8 @@ export async function analisarCnpj({ certCnpj, empresa, cnpj: cnpjBruto, obs }) 
   r.uf = (String(obs || '').match(/\/\s*([A-Z]{2})\b/) || [])[1] || pub?.uf || null;
   if (pub?.razao) r.razao = pub.razao;
   r.ender = pub?.ender || null;
+  // sem a UF não há como consultar a IE: se as bases públicas não responderam, tenta de novo mais tarde
+  if (!r.uf) return { ...r, sugestao: pub ? 'manual' : 'repetir', motivo: pub ? 'UF do CNPJ não informada' : 'Bases públicas do CNPJ sem resposta — nova tentativa depois' };
   if (pub && pub.situacao && pub.situacao !== 'ATIVA') return { ...r, sugestao: 'nfce', motivo: `CNPJ ${pub.situacao.toLowerCase()}` };
   let c;
   try {
